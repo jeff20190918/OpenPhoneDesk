@@ -36,10 +36,25 @@ if ([System.IO.Path]::GetFileName($OutputFolder) -cne $OutputFolder -or [string]
 
 if (-not $Python) {
     $py = Get-Command py -ErrorAction SilentlyContinue
-    if ($py) { $Python = (& py -3.13 -c "import sys; print(sys.executable)" 2>$null) }
-    if (-not $Python) { $Python = (Get-Command python -ErrorAction Stop).Source }
+    if ($py) {
+        foreach ($version in @("3.14", "3.13", "3.12")) {
+            $candidate = (& py "-$version" -c "import sys; print(sys.executable)" 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $candidate) {
+                $Python = $candidate.Trim()
+                break
+            }
+        }
+    }
+    if (-not $Python) {
+        $candidate = (Get-Command python -ErrorAction SilentlyContinue)
+        if ($candidate) { $Python = $candidate.Source }
+    }
 }
 
+$pythonVersion = (& $Python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Trim()
+if ([version]$pythonVersion -lt [version]"3.12") {
+    throw "Python 3.12 or later is required to package PyAV; found Python $pythonVersion at $Python"
+}
 $bits = (& $Python -c "import struct; print(struct.calcsize('P')*8)").Trim()
 if ($bits -ne "64") { throw "A 64-bit Python is required (got $bits-bit $Python)" }
 if (Test-Path $VenvDir) {
@@ -105,6 +120,9 @@ foreach ($name in @("ffmpeg.exe", "ffprobe.exe")) {
 if (-not (Test-Path -LiteralPath (Join-Path $FfmpegStage "$FfmpegBuild\LICENSE") -PathType Leaf)) {
     throw "FFmpeg archive is missing its license"
 }
+$FfmpegConfigPath = Join-Path $StageDir "FFMPEG-BUILD-CONFIG.txt"
+& (Join-Path $FfmpegBin "ffmpeg.exe") -buildconf 2>&1 | Set-Content -LiteralPath $FfmpegConfigPath -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw "Couldn't record the bundled FFmpeg build configuration" }
 
 $PyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
 $DesktopOut = Join-Path $DistDir $OutputFolder
@@ -127,6 +145,7 @@ $Args = @(
     "--add-data", "$(Join-Path $Root 'LICENSE');.",
     "--add-data", "$(Join-Path $Root 'THIRD-PARTY-NOTICES.md');.",
     "--add-data", "$(Join-Path $StageDir 'THIRD-PARTY-NOTICES-PYTHON.txt');.",
+    "--add-data", "$(Join-Path $StageDir 'FFMPEG-BUILD-CONFIG.txt');.",
     "--add-data", "$(Join-Path $Root 'docs\OPEN-SOURCE-RELEASE.md');docs",
     "--hidden-import", "pymobiledevice3.__main__",
     "--hidden-import", "pymobiledevice3.cli.restore",
@@ -143,6 +162,13 @@ $Args = @(
 )
 & $PyInstaller @Args
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
+
+foreach ($name in @(
+    "USER-GUIDE.zh-TW.md", "USER-GUIDE.en.md",
+    "BINARY-SOURCES.zh-TW.md", "BINARY-SOURCES.md"
+)) {
+    Copy-Item -LiteralPath (Join-Path $Root "docs\$name") -Destination $DesktopOut
+}
 
 # Package metadata can contain bytecode with the build machine's source paths.
 foreach ($metadata in Get-ChildItem -LiteralPath (Join-Path $DesktopOut "_internal") -Directory -Filter "*.dist-info") {

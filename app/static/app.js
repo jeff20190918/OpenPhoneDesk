@@ -41,8 +41,11 @@ const state = {
   storageLoading: new Set(),
   liveBattery: new Map(),
   batteryPending: new Set(),
+  appVersion: null,
 };
 const IS_MAC = /Mac/.test(navigator.platform);
+const LATEST_RELEASE_API = "https://api.github.com/repos/jeff20190918/OpenPhoneDesk/releases/latest";
+const RELEASES_URL = "https://github.com/jeff20190918/OpenPhoneDesk/releases";
 
 async function api(path, opts = {}) {
   const init = { ...opts };
@@ -2937,6 +2940,7 @@ function opLabel(op) {
 $("#btn-refresh").onclick = () => refreshDevices(true);
 api("/api/defaults").then((d) => { state.canDeletePhotos = d.can_delete_photos; }).catch(() => {});
 api("/api/version").then((v) => {
+  state.appVersion = v.version;
   const badge = $("#app-version");
   badge.textContent = `${t("Version")} ${v.version}`;
   $("#current-app-version").textContent = t("Current app version: {version}", { version: v.version });
@@ -2945,9 +2949,55 @@ api("/api/version").then((v) => {
 }).catch(() => {});
 function openVersionDialog() {
   $("#versions-ios").disabled = !state.udid || !!current()?.mode || !!current()?.error;
+  $("#app-version-status").textContent = "";
+  $("#versions-release").href = RELEASES_URL;
   $("#dlg-versions").showModal();
 }
 $("#app-update-entry").onclick = openVersionDialog;
+function numericVersion(version) {
+  const value = String(version || "").trim().replace(/^v/i, "").split(/[+-]/, 1)[0];
+  if (!/^\d+(\.\d+)*$/.test(value)) return null;
+  return value.split(".").map(Number);
+}
+function compareAppVersions(a, b) {
+  const left = numericVersion(a), right = numericVersion(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const difference = (left[i] || 0) - (right[i] || 0);
+    if (difference) return Math.sign(difference);
+  }
+  return 0;
+}
+$("#versions-check").onclick = async () => {
+  const button = $("#versions-check");
+  const status = $("#app-version-status");
+  const release = $("#versions-release");
+  button.disabled = true;
+  status.textContent = t("Checking for updates…");
+  release.href = RELEASES_URL;
+  try {
+    const response = await fetch(LATEST_RELEASE_API, {
+      headers: { Accept: "application/vnd.github+json" }, cache: "no-store",
+    });
+    if (response.status === 404) {
+      status.textContent = t("No app releases are available yet.");
+      return;
+    }
+    if (!response.ok) throw new Error("release lookup failed");
+    const latest = await response.json();
+    const version = String(latest.tag_name || "").replace(/^v/i, "");
+    const order = compareAppVersions(version, state.appVersion);
+    if (!version || order == null) throw new Error("release version is invalid");
+    status.textContent = order > 0
+      ? t("A new version is available: {version}.", { version })
+      : t("You already have the latest version ({version}).", { version: state.appVersion });
+    release.href = latest.html_url || RELEASES_URL;
+  } catch {
+    status.textContent = t("Unable to check for updates. Open the Releases page to check manually.");
+  } finally {
+    button.disabled = false;
+  }
+};
 $("#versions-ios").onclick = () => {
   $("#dlg-versions").close();
   showView("update");

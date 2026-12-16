@@ -476,8 +476,10 @@
     <form method="dialog">
       <h3>Version updates</h3>
       <p id="current-app-version"></p>
-      <p class="muted">App update source has not been configured yet.</p>
+      <p id="app-version-status" class="muted" aria-live="polite"></p>
       <menu>
+        <button type="button" class="btn" id="versions-check">Check for updates</button>
+        <a class="btn primary" id="versions-release" href="https://github.com/jeff20190918/OpenPhoneDesk/releases" target="_blank" rel="noopener">Open Releases download page</a>
         <button type="button" class="btn ghost" id="versions-ios">Check iOS updates</button>
         <button value="close" class="btn primary">Close</button>
       </menu>

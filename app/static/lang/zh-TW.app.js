@@ -1,7 +1,13 @@
 // 繁體中文（台灣）：app.js 介面文字。
 Object.assign((I18N["zh-TW"] ||= {}), {
   "Version updates": "版本更新",
-  "App update source has not been configured yet.": "APP 尚未設定發佈來源，待開源後啟用更新。",
+  "Check for updates": "檢查 APP 更新",
+  "Open Releases download page": "開啟版本下載頁",
+  "Checking for updates…": "正在檢查 APP 更新…",
+  "No app releases are available yet.": "目前尚無 APP 發布版本。",
+  "A new version is available: {version}.": "有新版 APP 可供下載：{version}。",
+  "You already have the latest version ({version}).": "目前已是最新版本（{version}）。",
+  "Unable to check for updates. Open the Releases page to check manually.": "無法檢查更新，請開啟版本下載頁查看。",
   "Check iOS updates": "檢查 iOS 更新",
   "Current app version: {version}": "目前 APP 版本：{version}",
   "Battery status unavailable": "無法讀取電池狀態",

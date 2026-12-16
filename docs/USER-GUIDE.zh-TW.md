@@ -6,6 +6,8 @@
 2. 將壓縮檔解壓到有足夠空間的資料夾；請保留整個 `OpenPhoneDesk` 資料夾及其內容，不要只複製執行檔。
 3. 執行 `OpenPhoneDesk.exe`。不需要安裝 Python 或另外安裝瀏覽器。
 
+要查看是否有新版，從側邊欄或首頁開啟「版本更新」，按「檢查 APP 更新」。程式會比對 GitHub 上的最新正式版；按「開啟版本下載頁」後自行下載 ZIP。APP 不會自動下載或替換檔案。
+
 本包適用於 64 位元 Windows。若 Windows 顯示安全提示，請先確認檔案確實來自本專案的 GitHub 發佈頁，再依自己的安全政策處理。
 
 ## 連接 iPhone
@@ -29,4 +31,3 @@
 本程式採 GPL-3.0-or-later。第三方元件及授權資訊請見包內 `THIRD-PARTY-NOTICES.md`。本專案與 Apple Inc. 無隸屬或背書關係。
 
 原始碼、問題回報與版本資訊：[OpenPhoneDesk GitHub](https://github.com/jeff20190918/OpenPhoneDesk)。
-

@@ -6,6 +6,8 @@
 2. Extract it to a folder with enough free space. Keep the complete `OpenPhoneDesk` folder and all of its contents together; do not copy only the executable.
 3. Run `OpenPhoneDesk.exe`. Python and a separate browser installation are not required.
 
+To check for a newer version, open **Version updates** from the sidebar or home page and select **Check for updates**. The app compares its version with the latest stable GitHub release. Select **Open Releases download page** to download the ZIP yourself; the app does not download or replace files automatically.
+
 This package is for 64-bit Windows. If Windows displays a security prompt, verify that the file came from this project's GitHub Releases page and follow your security policy.
 
 ## Connect an iPhone
@@ -29,4 +31,3 @@ The application runs locally. Settings, temporary files, and backups are stored 
 This project is licensed under GPL-3.0-or-later. Third-party components and license information are listed in the bundled `THIRD-PARTY-NOTICES.md`. This project is not affiliated with or endorsed by Apple Inc.
 
 Source code, issue reporting, and releases: [OpenPhoneDesk on GitHub](https://github.com/jeff20190918/OpenPhoneDesk).
-

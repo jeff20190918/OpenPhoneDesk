@@ -69,7 +69,9 @@ def license_files(dist_dir: Path) -> list[Path]:
     found = []
     for p in sorted(dist_dir.rglob("*")):
         name = p.name.upper()
-        if p.is_file() and any(k in name for k in ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")):
+        if p.is_file() and p.suffix.lower() not in (".py", ".pyc") and any(
+            k in name for k in ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")
+        ):
             found.append(p)
     return found
 

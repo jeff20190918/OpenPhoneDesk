@@ -1,0 +1,14 @@
+# Third-party source references for the Windows portable build
+
+This page identifies the upstream source locations for third-party components included in the Windows portable build. The release ZIP includes `THIRD-PARTY-NOTICES-PYTHON.txt` and `FFMPEG-BUILD-CONFIG.txt`; the configuration file records the flags reported by the bundled FFmpeg executable. Check the specific versions and licenses listed in the ZIP before redistributing a modified package.
+
+| Component in the package | Version / build | License information | Source information |
+|---|---|---|---|
+| Gyan FFmpeg executable | 9.0.2 Essentials, static, GPL-enabled | The adjacent FFmpeg `LICENSE` and `ffmpeg -buildconf` output are included in the ZIP. | [Gyan's 9.0.2 release](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2); [FFmpeg 9.0.2 source](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2); [Gyan library and build information](https://www.gyan.dev/ffmpeg/builds/#libraries). The build configuration identifies enabled external libraries; use their corresponding upstream source releases as well. |
+| PyAV and its FFmpeg libraries | PyAV 19.0.2; packaged libraries report FFmpeg 9.0.2 | PyAV BSD-3-Clause; bundled FFmpeg components have their respective upstream licenses. See the package notices. | [PyAV source](https://github.com/PyAV-Org/PyAV/tree/v19.0.2); [PyAV FFmpeg builds and dependencies](https://github.com/PyAV-Org/pyav-ffmpeg). |
+| PySide6 / Qt for Python | 6.12.0 | License alternatives and package license text are included in `THIRD-PARTY-NOTICES-PYTHON.txt`. | [PySide6 source package](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/); [Qt for Python licensing](https://doc.qt.io/qtforpython-6/overviews/qtdoc-lgpl.html). |
+| Qt WebEngine / Chromium | Qt WebEngine 6.12.0.140 | Qt WebEngine includes third-party Chromium components under multiple licenses. | [Qt WebEngine licensing and third-party list](https://doc.qt.io/qtforpython-6/overviews/qtwebengine-licensing.html); [Qt WebEngine source](https://code.qt.io/cgit/qt/qtwebengine.git/). |
+| Python packages | Versions recorded in the bundled notice | Full license texts gathered from the exact desktop build environment. | Package project/source links appear in `THIRD-PARTY-NOTICES-PYTHON.txt`. |
+| Native music engine | Versions and notices in the package | Rustunes and dependency license notices are bundled under `native-music/`. | Source is in this repository under `native-music/`. |
+
+OpenPhoneDesk itself is licensed under GPL-3.0-or-later. Apple software, firmware, device databases, pairing records, music files, and user backups are not included. This source index is for transparency and does not replace checking each component's license and the corresponding source for the exact binary being redistributed.
