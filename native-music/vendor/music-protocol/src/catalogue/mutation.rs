@@ -1,0 +1,729 @@
+//! Pure native title update and ordinary deletion envelopes for tracks,
+//! unfilled rows and playlists.
+//!
+//! These bytes do not establish ownership or authorize deletion. The caller
+//! selects permitted targets, binds a fresh catalog/identity/readback snapshot,
+//! checks the same anchor in Ready, and journals the batch before staging.
+//! Evidence: docs/05-receiver-operations.md, sections 2 to 4.
+
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, ensure};
+use plist::{Dictionary, Value};
+
+use crate::catalogue::sqlite::{Catalog, Track};
+
+pub mod pending_delete;
+
+/// Change exactly catalog title and sort_name. The caller supplies both literal
+/// values: no article stripping, source-file rewrite, or statistics update.
+pub fn title(
+    catalog: &Catalog,
+    track_sync_id: u64,
+    title: &str,
+    sort_name: &str,
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    prepare(
+        catalog_identity(catalog),
+        target(catalog.tracks(), track_sync_id)?,
+        Mutation::Title { title, sort_name },
+        timestamp,
+    )
+}
+
+/// Ordinary one-track delete, not Reset or filesystem removal. Serialization
+/// alone proves neither receiver acceptance nor reclamation of files/collections.
+pub fn delete(catalog: &Catalog, track_sync_id: u64, timestamp: SystemTime) -> Result<Vec<u8>> {
+    prepare(
+        catalog_identity(catalog),
+        target(catalog.tracks(), track_sync_id)?,
+        Mutation::Delete,
+        timestamp,
+    )
+}
+
+/// Several ordinary deletes in one session, applied by the receiver in this
+/// order. Like [`delete`], the bytes prove nothing; the caller verifies the
+/// complete removal afterwards.
+pub fn delete_many(
+    catalog: &Catalog,
+    track_sync_ids: &[u64],
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    let tracks = track_sync_ids
+        .iter()
+        .map(|id| target(catalog.tracks(), *id))
+        .collect::<Result<Vec<_>>>()?;
+    prepare_many(
+        catalog_identity(catalog),
+        &tracks,
+        timestamp,
+        validate_removable,
+    )
+}
+
+/// The same batch for rows an interrupted insertion left without audio: each
+/// is a library row with no file location and no asset. Removing them is the
+/// compensation for that insertion.
+pub fn delete_many_unfilled(
+    catalog: &Catalog,
+    track_sync_ids: &[u64],
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    let tracks = track_sync_ids
+        .iter()
+        .map(|id| target(catalog.tracks(), *id))
+        .collect::<Result<Vec<_>>>()?;
+    prepare_many(
+        catalog_identity(catalog),
+        &tracks,
+        timestamp,
+        validate_unfilled,
+    )
+}
+
+/// Ordinary playlists deleted in one session, one bare `delete_playlist` per
+/// container sync id, after `update_db_info`, in this order. The bytes prove
+/// nothing; the caller selects eligible playlists and verifies the deletion.
+pub fn delete_playlists(
+    catalog: &Catalog,
+    containers: &[u64],
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    prepare_playlists(catalog_identity(catalog), containers, timestamp)
+}
+
+fn prepare_playlists(
+    catalog: CatalogIdentity,
+    containers: &[u64],
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    ensure!(
+        catalog.database != 0 && catalog.primary_container != 0,
+        "missing current catalog identity"
+    );
+    ensure!(!containers.is_empty(), "no playlists to delete");
+    let revision = catalog
+        .anchor
+        .checked_add(1)
+        .context("Media anchor exhausted")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut operations = Vec::with_capacity(containers.len() + 1);
+    operations.push(db_info_update(&catalog));
+    for container in containers {
+        ensure!(
+            *container != 0 && *container != catalog.primary_container && seen.insert(*container),
+            "playlist {container:016x} is zero, the library container, or listed twice"
+        );
+        let mut operation = Dictionary::new();
+        operation.insert("operation".into(), "delete_playlist".into());
+        operation.insert("pid".into(), (*container as i64).into());
+        operations.push(Value::Dictionary(operation));
+    }
+    envelope(revision, timestamp, operations)
+}
+
+/// The operation file of a phone's first session, the shape Apple Devices
+/// sends when it adopts a phone with Music sync off (docs/10
+/// §8.2): `update_db_info` with the library's new database and library
+/// playlist PIDs, then that playlist itself, hidden, named after the phone
+/// and empty. The phone keeps no `db_info` row until a host sends one, and
+/// stores the sent values unchecked (docs/02 §8.4).
+///
+/// The revision is 1: the phone reports Media anchor "0" and never reads it.
+pub fn first_session(
+    database_pid: u64,
+    library_playlist_pid: u64,
+    device_name: &str,
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    ensure!(
+        database_pid != 0 && library_playlist_pid != 0 && database_pid != library_playlist_pid,
+        "first-session PIDs must be nonzero and distinct"
+    );
+    ensure!(
+        !device_name.trim().is_empty()
+            && device_name.len() <= 255
+            && !device_name.chars().any(char::is_control),
+        "device name must be 1..=255 bytes of non-control text"
+    );
+    let identity = CatalogIdentity {
+        database: database_pid,
+        primary_container: library_playlist_pid,
+        anchor: 0,
+    };
+    // Apple's container dates are whole seconds.
+    let seconds = timestamp
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .context("timestamp before 1970")?
+        .as_secs();
+    let created =
+        Value::Date((SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)).into());
+    let mut container = Dictionary::new();
+    container.insert("date_created".into(), created.clone());
+    container.insert("date_modified".into(), created);
+    container.insert("is_hidden".into(), true.into());
+    container.insert("name".into(), device_name.into());
+    let mut container_ui = Dictionary::new();
+    container_ui.insert("album_field_order".into(), 0u64.into());
+    container_ui.insert("has_been_shuffled".into(), false.into());
+    container_ui.insert("is_reversed".into(), false.into());
+    container_ui.insert("play_order".into(), 1u64.into());
+    container_ui.insert("repeat_mode".into(), 0u64.into());
+    container_ui.insert("shuffle_items".into(), false.into());
+    let mut playlist = Dictionary::new();
+    playlist.insert("container".into(), Value::Dictionary(container));
+    playlist.insert("container_ui".into(), Value::Dictionary(container_ui));
+    playlist.insert("item_to_container".into(), Value::Array(Vec::new()));
+    playlist.insert("operation".into(), "insert_playlist".into());
+    playlist.insert("pid".into(), (library_playlist_pid as i64).into());
+    envelope(
+        1,
+        timestamp,
+        vec![db_info_update(&identity), Value::Dictionary(playlist)],
+    )
+}
+
+fn validate_unfilled(track: &Track) -> Result<()> {
+    let state = &track.availability;
+    ensure!(
+        track.sync_id != 0
+            && track.afc_path.is_none()
+            && !state.is_placeholder
+            && state.is_library_added
+            && !state.has_non_purgeable_asset
+            && state.is_supported_type,
+        "track {:016x} is not a library row without audio",
+        track.sync_id
+    );
+    Ok(())
+}
+
+fn prepare_many(
+    catalog: CatalogIdentity,
+    tracks: &[&Track],
+    timestamp: SystemTime,
+    validate: fn(&Track) -> Result<()>,
+) -> Result<Vec<u8>> {
+    ensure!(
+        catalog.database != 0 && catalog.primary_container != 0,
+        "missing current catalog identity"
+    );
+    ensure!(!tracks.is_empty(), "no tracks to delete");
+    let revision = catalog
+        .anchor
+        .checked_add(1)
+        .context("Media anchor exhausted")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut operations = Vec::with_capacity(tracks.len() + 1);
+    operations.push(db_info_update(&catalog));
+    for track in tracks {
+        ensure!(
+            seen.insert(track.sync_id),
+            "track {:016x} listed twice",
+            track.sync_id
+        );
+        validate(track)?;
+        let mut operation = Dictionary::new();
+        operation.insert("operation".into(), "delete_track".into());
+        operation.insert("pid".into(), (track.sync_id as i64).into());
+        operations.push(Value::Dictionary(operation));
+    }
+    envelope(revision, timestamp, operations)
+}
+
+fn db_info_update(catalog: &CatalogIdentity) -> Value {
+    let mut db_info = Dictionary::new();
+    db_info.insert(
+        "primary_container_pid".into(),
+        (catalog.primary_container as i64).into(),
+    );
+    let mut db_update = Dictionary::new();
+    db_update.insert("pid".into(), (catalog.database as i64).into());
+    db_update.insert("operation".into(), "update_db_info".into());
+    db_update.insert("db_info".into(), Value::Dictionary(db_info));
+    Value::Dictionary(db_update)
+}
+
+fn envelope(revision: u32, timestamp: SystemTime, operations: Vec<Value>) -> Result<Vec<u8>> {
+    crate::protocol::operations::ensure_within(operations.len())?;
+    let mut envelope = Dictionary::new();
+    envelope.insert("revision".into(), revision.into());
+    envelope.insert("timestamp".into(), Value::Date(timestamp.into()));
+    envelope.insert("operations".into(), Value::Array(operations));
+    let mut bytes = Vec::new();
+    Value::Dictionary(envelope).to_writer_binary(&mut bytes)?;
+    Ok(bytes)
+}
+
+struct CatalogIdentity {
+    database: u64,
+    primary_container: u64,
+    anchor: u32,
+}
+enum Mutation<'a> {
+    Title { title: &'a str, sort_name: &'a str },
+    Delete,
+}
+
+fn catalog_identity(catalog: &Catalog) -> CatalogIdentity {
+    CatalogIdentity {
+        database: catalog.database_pid(),
+        primary_container: catalog.primary_container_pid(),
+        anchor: catalog.persisted_media_anchor(),
+    }
+}
+
+fn target(tracks: &[Track], sync_id: u64) -> Result<&Track> {
+    ensure!(sync_id != 0, "mutation target sync identity is zero");
+    let mut matches = tracks.iter().filter(|track| track.sync_id == sync_id);
+    let track = matches
+        .next()
+        .context("mutation target is absent from catalog")?;
+    ensure!(matches.next().is_none(), "mutation target is ambiguous");
+    Ok(track)
+}
+
+fn prepare(
+    catalog: CatalogIdentity,
+    track: &Track,
+    mutation: Mutation<'_>,
+    timestamp: SystemTime,
+) -> Result<Vec<u8>> {
+    ensure!(
+        catalog.database != 0 && catalog.primary_container != 0,
+        "missing current catalog identity"
+    );
+    let revision = catalog
+        .anchor
+        .checked_add(1)
+        .context("Media anchor exhausted")?;
+    validate_local_track(track)?;
+    encode(catalog, track.sync_id, mutation, timestamp, revision)
+}
+
+// Both profiles use the same exact envelope encoding after their distinct
+// target validation. This helper grants no protocol or journal authority.
+fn encode(
+    catalog: CatalogIdentity,
+    track_sync_id: u64,
+    mutation: Mutation<'_>,
+    timestamp: SystemTime,
+    revision: u32,
+) -> Result<Vec<u8>> {
+    let db_update = db_info_update(&catalog);
+    let mut operation = Dictionary::new();
+    match mutation {
+        Mutation::Title { title, sort_name } => {
+            for text in [title, sort_name] {
+                ensure!(
+                    !text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control),
+                    "invalid mutation title/sort-name text"
+                );
+            }
+            operation.insert("operation".into(), "update_track".into());
+            operation.insert("pid".into(), (track_sync_id as i64).into());
+            let mut item = Dictionary::new();
+            item.insert("title".into(), title.into());
+            item.insert("sort_name".into(), sort_name.into());
+            operation.insert("item".into(), Value::Dictionary(item));
+        }
+        Mutation::Delete => {
+            operation.insert("operation".into(), "delete_track".into());
+            operation.insert("pid".into(), (track_sync_id as i64).into());
+        }
+    }
+    envelope(
+        revision,
+        timestamp,
+        vec![db_update, Value::Dictionary(operation)],
+    )
+}
+
+fn validate_local_track(track: &Track) -> Result<()> {
+    validate_removable(track)?;
+    ensure!(
+        track.metadata.file_size > 0 && track.metadata.total_time_ms > 0,
+        "mutation target has empty audio metadata"
+    );
+    Ok(())
+}
+
+/// A batch delete names the row only, so its stored audio metadata does not
+/// matter; availability and the local Music path still do.
+fn validate_removable(track: &Track) -> Result<()> {
+    let state = &track.availability;
+    ensure!(
+        track.sync_id != 0
+            && !state.is_placeholder
+            && state.is_library_added
+            && state.has_non_purgeable_asset
+            && state.is_supported_type,
+        "mutation target is not an available local Music track"
+    );
+    let path = track
+        .afc_path
+        .as_deref()
+        .context("mutation target has no permanent path")?;
+    let parts: Vec<_> = path.split('/').collect();
+    ensure!(
+        parts.len() == 4 && parts[..2] == ["iTunes_Control", "Music"],
+        "mutation target is not a local Music path"
+    );
+    let bucket = parts[2].as_bytes();
+    ensure!(
+        bucket.len() == 3 && bucket[0] == b'F' && bucket[1..].iter().all(u8::is_ascii_digit),
+        "unsupported mutation target folder"
+    );
+    let leaf = parts[3];
+    ensure!(
+        !leaf.is_empty()
+            && leaf.len() <= 255
+            && leaf != "."
+            && leaf != ".."
+            && leaf
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)),
+        "unsafe mutation target filename"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_session_matches_apples_adoption_file() {
+        use std::time::Duration;
+        let at = SystemTime::UNIX_EPOCH + Duration::from_micros(1_600_000_000_250_000);
+        let bytes = super::first_session(
+            0xF123_4567_89AB_CDEF,
+            0x0FED_CBA9_8765_4321,
+            "iPhone - Test",
+            at,
+        )
+        .unwrap();
+        assert!(bytes.starts_with(b"bplist00"));
+        let value = plist::Value::from_reader(std::io::Cursor::new(&bytes)).unwrap();
+        let root = value.as_dictionary().unwrap();
+        assert_eq!(root["revision"].as_unsigned_integer(), Some(1));
+        let operations = root["operations"].as_array().unwrap();
+        assert_eq!(operations.len(), 2);
+        let db = operations[0].as_dictionary().unwrap();
+        assert_eq!(db["operation"].as_string(), Some("update_db_info"));
+        assert_eq!(
+            db["pid"].as_signed_integer(),
+            Some(0xF123_4567_89AB_CDEF_u64 as i64)
+        );
+        let info = db["db_info"].as_dictionary().unwrap();
+        assert_eq!(info.len(), 1);
+        assert_eq!(
+            info["primary_container_pid"].as_signed_integer(),
+            Some(0x0FED_CBA9_8765_4321)
+        );
+        let playlist = operations[1].as_dictionary().unwrap();
+        let keys: Vec<_> = playlist.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "container",
+                "container_ui",
+                "item_to_container",
+                "operation",
+                "pid"
+            ]
+        );
+        assert_eq!(playlist["operation"].as_string(), Some("insert_playlist"));
+        assert_eq!(
+            playlist["pid"].as_signed_integer(),
+            Some(0x0FED_CBA9_8765_4321)
+        );
+        assert_eq!(
+            playlist["item_to_container"].as_array().map(Vec::len),
+            Some(0)
+        );
+        let container = playlist["container"].as_dictionary().unwrap();
+        assert_eq!(container["is_hidden"].as_boolean(), Some(true));
+        assert_eq!(container["name"].as_string(), Some("iPhone - Test"));
+        let created: SystemTime = container["date_created"].as_date().unwrap().into();
+        assert_eq!(
+            created,
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000)
+        );
+        assert_eq!(container["date_modified"], container["date_created"]);
+        let ui = playlist["container_ui"].as_dictionary().unwrap();
+        assert_eq!(ui.len(), 6);
+        assert_eq!(ui["play_order"].as_unsigned_integer(), Some(1));
+        assert_eq!(ui["is_reversed"].as_boolean(), Some(false));
+        for (database, playlist, name) in [
+            (0, 1, "x"),
+            (1, 0, "x"),
+            (5, 5, "x"),
+            (1, 2, " "),
+            (1, 2, "a\nb"),
+        ] {
+            assert!(super::first_session(database, playlist, name, at).is_err());
+        }
+    }
+
+    use super::*;
+    use crate::catalogue::sqlite::{Availability, TrackMetadata};
+    use std::{
+        collections::BTreeSet,
+        io::Cursor,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    fn track(id: u64) -> Track {
+        Track {
+            sync_id: id,
+            internal_id: 1,
+            album_sync_id: 21,
+            artist_sync_id: 31,
+            playback: Default::default(),
+            metadata: TrackMetadata {
+                content_rating: 0,
+                content_rating_level: 0,
+                is_compilation: false,
+                title: "Original".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                album_artist: String::new(),
+                genre: None,
+                composer: None,
+                copyright: None,
+                track_number: 1,
+                track_count: 1,
+                disc_number: 1,
+                disc_count: 1,
+                year: 0,
+                total_time_ms: 3000,
+                file_size: 52152,
+            },
+            afc_path: Some("iTunes_Control/Music/F39/TEST.m4a".into()),
+            availability: Availability {
+                is_placeholder: false,
+                is_library_added: true,
+                has_non_purgeable_asset: true,
+                is_supported_type: true,
+            },
+        }
+    }
+    fn identity(anchor: u32) -> CatalogIdentity {
+        CatalogIdentity {
+            database: u64::MAX - 1,
+            primary_container: u64::MAX - 2,
+            anchor,
+        }
+    }
+    fn keys(dictionary: &Dictionary) -> BTreeSet<&str> {
+        dictionary.keys().map(String::as_str).collect()
+    }
+    fn envelope(bytes: &[u8], revision: u64, time: SystemTime) -> Vec<Value> {
+        assert!(bytes.starts_with(b"bplist00"));
+        let value = Value::from_reader(Cursor::new(bytes)).unwrap();
+        let root = value.as_dictionary().unwrap();
+        assert_eq!(
+            keys(root),
+            BTreeSet::from(["revision", "timestamp", "operations"])
+        );
+        assert_eq!(root["revision"].as_unsigned_integer(), Some(revision));
+        assert_eq!(root["timestamp"].as_date(), Some(time.into()));
+        let operations = root["operations"].as_array().unwrap();
+        assert_eq!(operations.len(), 2);
+        let db = operations[0].as_dictionary().unwrap();
+        assert_eq!(keys(db), BTreeSet::from(["operation", "pid", "db_info"]));
+        assert_eq!(db["operation"].as_string(), Some("update_db_info"));
+        assert_eq!(db["pid"].as_signed_integer(), Some(-2));
+        let info = db["db_info"].as_dictionary().unwrap();
+        assert_eq!(keys(info), BTreeSet::from(["primary_container_pid"]));
+        assert_eq!(info["primary_container_pid"].as_signed_integer(), Some(-3));
+        operations.clone()
+    }
+
+    #[test]
+    fn many_deletes_share_one_envelope_in_order() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let (a, b) = (track(0x8000_0000_0000_0001), track(7));
+        let bytes = prepare_many(identity(40), &[&a, &b], time, validate_removable).unwrap();
+        let root = Value::from_reader(Cursor::new(&bytes)).unwrap();
+        let root = root.as_dictionary().unwrap();
+        assert_eq!(root["revision"].as_unsigned_integer(), Some(41));
+        let operations = root["operations"].as_array().unwrap();
+        assert_eq!(operations.len(), 3);
+        assert_eq!(
+            operations[0].as_dictionary().unwrap()["operation"].as_string(),
+            Some("update_db_info")
+        );
+        for (operation, id) in operations[1..].iter().zip([i64::MIN + 1, 7]) {
+            let operation = operation.as_dictionary().unwrap();
+            assert_eq!(keys(operation), BTreeSet::from(["operation", "pid"]));
+            assert_eq!(operation["operation"].as_string(), Some("delete_track"));
+            assert_eq!(operation["pid"].as_signed_integer(), Some(id));
+        }
+        assert!(prepare_many(identity(40), &[&a, &a], time, validate_removable).is_err());
+        assert!(prepare_many(identity(40), &[], time, validate_removable).is_err());
+        let mut gone = track(9);
+        gone.afc_path = None;
+        assert!(prepare_many(identity(40), &[&a, &gone], time, validate_removable).is_err());
+        let mut empty = track(9);
+        empty.metadata.total_time_ms = 0;
+        empty.metadata.file_size = 0;
+        prepare_many(identity(40), &[&a, &empty], time, validate_removable).unwrap();
+        // A row an interrupted insertion left has no location and no asset;
+        // only the unfilled batch removes it, and it refuses installed tracks.
+        gone.availability.has_non_purgeable_asset = false;
+        prepare_many(identity(40), &[&gone], time, validate_unfilled).unwrap();
+        assert!(prepare_many(identity(40), &[&gone], time, validate_removable).is_err());
+        assert!(prepare_many(identity(40), &[&a], time, validate_unfilled).is_err());
+    }
+
+    #[test]
+    fn one_removal_file_holds_at_most_499_tracks_or_playlists() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let tracks: Vec<Track> = (1..=500).map(track).collect();
+        let refs: Vec<&Track> = tracks.iter().collect();
+        prepare_many(identity(40), &refs[..499], time, validate_removable).unwrap();
+        let error = prepare_many(identity(40), &refs, time, validate_removable)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("501 operations"), "{error}");
+        let lists: Vec<u64> = (1..=500).collect();
+        prepare_playlists(identity(40), &lists[..499], time).unwrap();
+        assert!(prepare_playlists(identity(40), &lists, time).is_err());
+    }
+
+    #[test]
+    fn playlist_deletes_share_one_envelope_in_order() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let lists = [0x1234_5678_9abc_def0, 0x8000_0000_0000_0003, 5];
+        let bytes = prepare_playlists(identity(40), &lists, time).unwrap();
+        let root = Value::from_reader(Cursor::new(&bytes)).unwrap();
+        let root = root.as_dictionary().unwrap();
+        assert_eq!(
+            keys(root),
+            BTreeSet::from(["revision", "timestamp", "operations"])
+        );
+        assert_eq!(root["revision"].as_unsigned_integer(), Some(41));
+        assert_eq!(root["timestamp"].as_date(), Some(time.into()));
+        let operations = root["operations"].as_array().unwrap();
+        assert_eq!(operations.len(), 4);
+        let db = operations[0].as_dictionary().unwrap();
+        assert_eq!(db["operation"].as_string(), Some("update_db_info"));
+        assert_eq!(db["pid"].as_signed_integer(), Some(-2));
+        for (operation, id) in operations[1..]
+            .iter()
+            .zip([0x1234_5678_9abc_def0, i64::MIN + 3, 5])
+        {
+            let operation = operation.as_dictionary().unwrap();
+            assert_eq!(keys(operation), BTreeSet::from(["operation", "pid"]));
+            assert_eq!(operation["operation"].as_string(), Some("delete_playlist"));
+            assert_eq!(operation["pid"].as_signed_integer(), Some(id));
+        }
+        // Nothing, zero, the library container, a repeat, an unknown catalog
+        // and an exhausted anchor refuse.
+        for (catalog, lists) in [
+            (identity(40), &[][..]),
+            (identity(40), &[0][..]),
+            (identity(40), &[5, u64::MAX - 2][..]),
+            (identity(40), &[5, 5][..]),
+            (identity(u32::MAX), &[5][..]),
+        ] {
+            assert!(prepare_playlists(catalog, lists, time).is_err());
+        }
+        let mut unknown = identity(40);
+        unknown.database = 0;
+        assert!(prepare_playlists(unknown, &[5], time).is_err());
+    }
+
+    #[test]
+    fn title_changes_only_two_literal_fields_and_keeps_existing_signed_ids() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let bytes = prepare(
+            identity(14),
+            &track(u64::MAX),
+            Mutation::Title {
+                title: "The Δοκιμή",
+                sort_name: "Δοκιμή",
+            },
+            time,
+        )
+        .unwrap();
+        let operations = envelope(&bytes, 15, time);
+        let own = operations[1].as_dictionary().unwrap();
+        assert_eq!(keys(own), BTreeSet::from(["operation", "pid", "item"]));
+        assert_eq!(own["operation"].as_string(), Some("update_track"));
+        assert_eq!(own["pid"].as_signed_integer(), Some(-1));
+        let item = own["item"].as_dictionary().unwrap();
+        assert_eq!(keys(item), BTreeSet::from(["title", "sort_name"]));
+        assert_eq!(item["title"].as_string(), Some("The Δοκιμή"));
+        assert_eq!(item["sort_name"].as_string(), Some("Δοκιμή"));
+        assert_eq!(
+            bytes,
+            prepare(
+                identity(14),
+                &track(u64::MAX),
+                Mutation::Title {
+                    title: "The Δοκιμή",
+                    sort_name: "Δοκιμή"
+                },
+                time
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn deletion_is_exactly_one_existing_pid_without_metadata_or_collection_ops() {
+        let bytes = prepare(identity(16), &track(u64::MAX), Mutation::Delete, UNIX_EPOCH).unwrap();
+        let operations = envelope(&bytes, 17, UNIX_EPOCH);
+        let own = operations[1].as_dictionary().unwrap();
+        assert_eq!(keys(own), BTreeSet::from(["operation", "pid"]));
+        assert_eq!(own["operation"].as_string(), Some("delete_track"));
+        assert_eq!(own["pid"].as_signed_integer(), Some(-1));
+    }
+
+    #[test]
+    fn absent_zero_ambiguous_and_unavailable_targets_are_refused() {
+        assert!(target(&[track(1)], 2).is_err());
+        assert!(target(&[track(0)], 0).is_err());
+        assert!(target(&[track(1), track(1)], 1).is_err());
+        for change in 0..9 {
+            let mut track = track(1);
+            match change {
+                0 => track.availability.is_placeholder = true,
+                1 => track.availability.is_library_added = false,
+                2 => track.availability.has_non_purgeable_asset = false,
+                3 => track.availability.is_supported_type = false,
+                4 => track.afc_path = None,
+                5 => track.afc_path = Some("https://example.invalid/audio.m4a".into()),
+                6 => track.metadata.file_size = 0,
+                7 => track.metadata.total_time_ms = 0,
+                _ => track.afc_path = Some("iTunes_Control/Music/F39/../TEST.m4a".into()),
+            }
+            assert!(prepare(identity(13), &track, Mutation::Delete, UNIX_EPOCH).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_text_catalog_identity_and_anchor_exhaustion_are_refused() {
+        for text in [String::new(), "bad\0title".into(), "a".repeat(4097)] {
+            for mutation in [
+                Mutation::Title {
+                    title: &text,
+                    sort_name: "Valid",
+                },
+                Mutation::Title {
+                    title: "Valid",
+                    sort_name: &text,
+                },
+            ] {
+                assert!(prepare(identity(13), &track(1), mutation, UNIX_EPOCH).is_err());
+            }
+        }
+        assert!(prepare(identity(u32::MAX), &track(1), Mutation::Delete, UNIX_EPOCH).is_err());
+        let mut missing = identity(13);
+        missing.database = 0;
+        assert!(prepare(missing, &track(1), Mutation::Delete, UNIX_EPOCH).is_err());
+    }
+}

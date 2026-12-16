@@ -1,0 +1,45 @@
+[package]
+name = "music-protocol"
+version = "0.2.0"
+edition = "2024"
+description = "Reusable ATC protocol, media and catalogue mechanisms for the native iPhone Music library"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+rust-version.workspace = true
+
+[features]
+default = []
+# Offline test fixtures (in-memory AFC, synthetic catalogues, MPEG frames) for the
+# tests of this crate and of crates built on it; excluded from production builds.
+offline-test-support = []
+
+[dependencies]
+aes.workspace = true
+anyhow.workspace = true
+cbc.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+idevice.workspace = true
+plist.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+flate2.workspace = true
+lofty.workspace = true
+image.workspace = true
+jpeg-encoder.workspace = true
+png.workspace = true
+rusqlite.workspace = true
+symphonia-bundle-mp3.workspace = true
+symphonia-core.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+clap.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }

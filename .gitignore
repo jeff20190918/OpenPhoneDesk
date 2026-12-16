@@ -1,0 +1,62 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build outputs (installer/build.ps1)
+build/
+dist/
+native-music/**/target/
+installer/Output/
+*.spec
+
+# Secrets / local config
+.env
+.env.*
+*.pem
+*.key
+
+# Runtime data, firmware and logs
+*.ipsw
+*.log
+logs/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Local scratch
+rea/
+.claude/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local investigation and session evidence (may contain device identifiers).
+/agent-session.jsonl
+/inbox/
+/investigation.cany/
+/capture/
+/craft.json
+/feed.json
+/usage.json
+/Temp/
+
+# Internal handover and local device data
+/Handover.MD
+*.mobiledevicepairing
+*.p12
+*.pfx
+*.sqlitedb*
+*.sqlite3*
+*.db-wal
+*.db-shm
+/docs/screenshots/
+# Private device research notes are kept locally and excluded from public source.
+/native-music/rustunes/docs/

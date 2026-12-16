@@ -1,0 +1,20 @@
+[package]
+name = "opendesk-music"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+description = "Windows USB discovery and bounded native iPhone Music protocol integration for OpenPhoneDesk"
+
+[dependencies]
+anyhow = "1"
+idevice = { version = "=0.1.68", default-features = false, features = ["usbmuxd", "tcp", "ring", "syslog_relay", "afc", "heartbeat", "mdns"] }
+music-protocol = { path = "vendor/music-protocol" }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }

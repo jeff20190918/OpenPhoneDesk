@@ -1,0 +1,7 @@
+* text=auto
+*.png binary
+*.ico binary
+*.sh text eol=lf
+installer/linux/AppRun text eol=lf
+
+Handover.MD export-ignore

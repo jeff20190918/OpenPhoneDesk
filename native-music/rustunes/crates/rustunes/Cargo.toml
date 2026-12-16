@@ -1,0 +1,40 @@
+[package]
+name = "rustunes"
+version = "0.2.0"
+edition = "2024"
+description = "Sync local music (ALAC, AAC, MP3, FLAC, WAV, AIFF) into the stock iPhone Music library from Linux, over USB or Wi-Fi"
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+
+[features]
+# Read-only helpers for replaying retained SQL evidence in integration tests.
+offline-acceptance = []
+
+[dependencies]
+music-protocol = { path = "../music-protocol", version = "0.2.0" }
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+idevice.workspace = true
+libc.workspace = true
+lofty.workspace = true
+mdns-sd.workspace = true
+plist.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-normalization.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# Offline test fixtures only; the production dependency leaves them off.
+music-protocol = { path = "../music-protocol", features = ["offline-test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
