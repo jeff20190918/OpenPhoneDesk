@@ -134,7 +134,7 @@ if (-not $ResolvedDesktopOut.StartsWith($ResolvedBuild, [System.StringComparison
 if (Test-Path $DesktopOut) { Remove-Item -LiteralPath $DesktopOut -Recurse -Force }
 $Args = @(
     "--noconfirm", "--clean", "--onedir", "--windowed",
-    "--name", $ApplicationName,
+    "--name", $OutputFolder,
     "--icon", (Join-Path $Root "installer\app.ico"),
     "--distpath", $DistDir,
     "--workpath", $WorkDir,
@@ -184,6 +184,8 @@ foreach ($metadata in Get-ChildItem -LiteralPath (Join-Path $DesktopOut "_intern
 if ($LASTEXITCODE -ne 0) { throw "桌面發布資料夾隱私檢查未通過。" }
 
 $Exe = Join-Path $DesktopOut "$ApplicationName.exe"
+$BuiltExe = Join-Path $DesktopOut "$OutputFolder.exe"
+if ($BuiltExe -ne $Exe) { Move-Item -LiteralPath $BuiltExe -Destination $Exe }
 if (-not (Test-Path $Exe)) { throw "Desktop executable not found: $Exe" }
 Write-Host "Checking packaged desktop startup (device discovery is blocked)"
 $Smoke = Start-Process -FilePath $Exe -ArgumentList "--startup-check" `
