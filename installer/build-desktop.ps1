@@ -31,6 +31,31 @@ $FfmpegBuild = "ffmpeg-$FfmpegVersion-essentials_build"
 $FfmpegArchive = Join-Path $BuildDir "$FfmpegBuild.zip"
 $FfmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$FfmpegVersion/$FfmpegBuild.zip"
 $FfmpegSha256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+$InitPy = Get-Content (Join-Path $Root "app\\__init__.py") -Raw
+if ($InitPy -notmatch '__version__\\s*=\\s*"([0-9]+(?:\\.[0-9]+){1,3})"') { throw "APP version not found in app\\__init__.py" }
+$Version = $Matches[1]
+$VersionParts = @($Version.Split('.') | ForEach-Object { [int]$_ })
+while ($VersionParts.Count -lt 4) { $VersionParts += 0 }
+$VersionTuple = "({0})" -f [string]::Join(", ", $VersionParts)
+$VersionInfoPath = Join-Path $BuildDir "desktop-version-info-$OutputFolder.txt"
+$VersionInfo = @"
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=$VersionTuple, prodvers=$VersionTuple, mask=0x3f, flags=0x0, OS=0x4, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'OpenPhoneDesk contributors'),
+      StringStruct('FileDescription', 'OpenPhoneDesk'),
+      StringStruct('FileVersion', '$Version'),
+      StringStruct('InternalName', 'OpenPhoneDesk'),
+      StringStruct('OriginalFilename', 'OpenPhoneDesk.exe'),
+      StringStruct('ProductName', 'OpenPhoneDesk'),
+      StringStruct('ProductVersion', '$Version')
+    ])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"@
+Set-Content -LiteralPath $VersionInfoPath -Value $VersionInfo -Encoding ascii
 if ([System.IO.Path]::GetFileName($OutputFolder) -cne $OutputFolder -or [string]::IsNullOrWhiteSpace($OutputFolder)) {
     throw "OutputFolder must be a single folder name"
 }
@@ -135,6 +160,7 @@ if (Test-Path $DesktopOut) { Remove-Item -LiteralPath $DesktopOut -Recurse -Forc
 $Args = @(
     "--noconfirm", "--clean", "--onedir", "--windowed",
     "--name", $OutputFolder,
+    "--version-file", $VersionInfoPath,
     "--icon", (Join-Path $Root "installer\app.ico"),
     "--distpath", $DistDir,
     "--workpath", $WorkDir,
