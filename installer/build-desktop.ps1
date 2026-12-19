@@ -23,6 +23,7 @@ $BuildDir = Join-Path $Root "build"
 $VenvDir = Join-Path $BuildDir "desktop-venv"
 $StageDir = Join-Path $BuildDir "desktop-stage"
 $DistDir = Join-Path $BuildDir "desktop-dist"
+$ApplicationName = "OpenPhoneDesk"
 $WorkDir = Join-Path $BuildDir "desktop-work-$OutputFolder"
 $SpecDir = Join-Path $BuildDir "desktop-spec-$OutputFolder"
 $FfmpegVersion = "9.0.2"
@@ -133,7 +134,7 @@ if (-not $ResolvedDesktopOut.StartsWith($ResolvedBuild, [System.StringComparison
 if (Test-Path $DesktopOut) { Remove-Item -LiteralPath $DesktopOut -Recurse -Force }
 $Args = @(
     "--noconfirm", "--clean", "--onedir", "--windowed",
-    "--name", $OutputFolder,
+    "--name", $ApplicationName,
     "--icon", (Join-Path $Root "installer\app.ico"),
     "--distpath", $DistDir,
     "--workpath", $WorkDir,
@@ -182,7 +183,7 @@ foreach ($metadata in Get-ChildItem -LiteralPath (Join-Path $DesktopOut "_intern
 & $Python (Join-Path $Root "scripts\check-release-privacy.py") $DesktopOut
 if ($LASTEXITCODE -ne 0) { throw "桌面發布資料夾隱私檢查未通過。" }
 
-$Exe = Join-Path $DesktopOut "$OutputFolder.exe"
+$Exe = Join-Path $DesktopOut "$ApplicationName.exe"
 if (-not (Test-Path $Exe)) { throw "Desktop executable not found: $Exe" }
 Write-Host "Checking packaged desktop startup (device discovery is blocked)"
 $Smoke = Start-Process -FilePath $Exe -ArgumentList "--startup-check" `
