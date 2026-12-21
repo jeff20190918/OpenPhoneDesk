@@ -147,8 +147,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $FfmpegStage "$FfmpegBuild\LICENSE")
     throw "FFmpeg archive is missing its license"
 }
 $FfmpegConfigPath = Join-Path $StageDir "FFMPEG-BUILD-CONFIG.txt"
-& (Join-Path $FfmpegBin "ffmpeg.exe") -buildconf 2>&1 | Set-Content -LiteralPath $FfmpegConfigPath -Encoding utf8
-if ($LASTEXITCODE -ne 0) { throw "Couldn't record the bundled FFmpeg build configuration" }
+# Windows PowerShell treats native stderr as an error even when FFmpeg succeeds.
+$PreviousErrorAction = $ErrorActionPreference
+try {
+    $ErrorActionPreference = "Continue"
+    & (Join-Path $FfmpegBin "ffmpeg.exe") -buildconf 2>&1 | Set-Content -LiteralPath $FfmpegConfigPath -Encoding utf8
+    $FfmpegExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $PreviousErrorAction
+}
+if ($FfmpegExitCode -ne 0) { throw "Couldn't record the bundled FFmpeg build configuration" }
 
 $PyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
 $DesktopOut = Join-Path $DistDir $OutputFolder
