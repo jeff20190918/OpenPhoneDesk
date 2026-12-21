@@ -23,6 +23,19 @@ class LocaleTests(unittest.TestCase):
                     for source, translation in entries.items():
                         self.assertEqual(sorted(FIELDS.findall(source)), sorted(FIELDS.findall(translation)), source)
                         self.assertNotIn("ZZZOPD", translation)
+                        self.assertNotIn("▁", translation, source)
+
+    def test_english_music_labels(self):
+        js = (ROOT / "app/static/lang/locales.generated.js").read_text(encoding="utf-8")
+        english = json.loads(js.split("Object.assign(I18N, ", 1)[1].removesuffix(");\n"))["en"]
+        for source, label in {
+            "iPhone 音樂": "iPhone Music",
+            "進階選項": "Advanced options",
+            "匯出音樂備份": "Export music backup",
+            "新增播放清單": "Add playlist",
+            "播放次數": "Play count",
+        }.items():
+            self.assertEqual(english[source], label)
 
     def test_server_messages(self):
         from app import i18n

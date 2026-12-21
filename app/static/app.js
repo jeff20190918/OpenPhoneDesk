@@ -142,7 +142,26 @@ function toast(msg, isError = true) {
 
 /* ---------------- devices ---------------- */
 
+let deviceRefreshPromise = null;
+let pendingWifiScan = false;
 async function refreshDevices(wifi = false) {
+  if (deviceRefreshPromise) {
+    if (wifi) pendingWifiScan = true;
+    return deviceRefreshPromise;
+  }
+  deviceRefreshPromise = refreshDevicesOnce(wifi);
+  try {
+    return await deviceRefreshPromise;
+  } finally {
+    deviceRefreshPromise = null;
+    if (pendingWifiScan) {
+      pendingWifiScan = false;
+      queueMicrotask(() => refreshDevices(true));
+    }
+  }
+}
+
+async function refreshDevicesOnce(wifi = false) {
   const btn = $("#btn-refresh");
   const previous = state.devices;
   const previousTarget = state.wifiReconnectUDID
@@ -153,10 +172,11 @@ async function refreshDevices(wifi = false) {
   }
   const targetWasUsb = previousTarget?.connection === "USB" && !previousTarget.error;
   const targetMissing = state.wifiReconnectUDID
-    && !previous.some((d) => d.udid === state.wifiReconnectUDID);
+    && !previous.some((d) => d.udid === state.wifiReconnectUDID && !d.error);
   const retryWifi = targetMissing && Date.now() - state.lastWifiScanAt >= 12000;
-  wifi = wifi || !!retryWifi;
-  if (wifi && state.wifiReconnectUDID) state.lastWifiScanAt = Date.now();
+  const wifiConnected = previous.some((d) => d.connection === "WiFi" && !d.error);
+  wifi = wifi || !!retryWifi || (wifiConnected && Date.now() - state.lastWifiScanAt >= 15000);
+  if (wifi) state.lastWifiScanAt = Date.now();
   if (wifi) btn.classList.add("spin");
   try {
     state.devices = await api(`/api/devices${wifi ? "?wifi=true" : ""}`);
@@ -167,12 +187,11 @@ async function refreshDevices(wifi = false) {
       state.lastWifiScanAt = Date.now();
       state.devices = await api("/api/devices?wifi=true");
     }
-    if (state.wifiReconnectUDID && state.devices.some((d) => d.udid === state.wifiReconnectUDID && d.connection === "WiFi")) {
-      state.wifiReconnectUDID = null;
-    }
+    const connectedWifi = state.devices.find((d) => d.connection === "WiFi" && !d.error);
+    if (connectedWifi && !state.wifiReconnectUDID) state.wifiReconnectUDID = connectedWifi.udid;
     $("#device-hint").innerHTML = t("Connect the iPhone via USB and tap <b>Trust</b>.");
   } catch (e) {
-    state.devices = [];
+    state.devices = previous;
     $("#device-hint").textContent = e.message;
   } finally {
     btn.classList.remove("spin");

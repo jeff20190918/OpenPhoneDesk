@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -20,6 +21,9 @@ WIRELESS_DOMAIN = "com.apple.mobile.wireless_lockdown"
 # covers the 30 s "Trust this computer" wait plus the value reads
 LOCKDOWN_TIMEOUT = 45
 OPTIONAL_VALUE_TIMEOUT = 4
+WIFI_SCAN_INTERVAL = 12
+WIFI_PROBE_INTERVAL = 15
+WIFI_PROBE_TIMEOUT = 5
 
 
 @dataclass
@@ -44,10 +48,34 @@ class DeviceManager:
         self._wifi_lockdowns: dict[str, LockdownClient] = {}
         self._wifi_addresses: dict[str, str] = {}
         self._scan_lock = asyncio.Lock()
+        self._last_wifi_scan = 0.0
+        self._last_wifi_probe: dict[str, float] = {}
         self.usbmux_error: Optional[str] = None
 
     async def list_devices(self, scan_wifi: bool = False) -> list[dict[str, Any]]:
         async with self._scan_lock:
+            # A missing Bonjour advertisement can be temporary. Keep a working TCP
+            # session until a read-only probe actually fails.
+            now = time.monotonic()
+            for udid, entry in list(self.devices.items()):
+                if (entry.connection != "WiFi" or entry.lockdown is None
+                        or entry.lockdown_request_lock.locked()
+                        or now - self._last_wifi_probe.get(udid, 0) < WIFI_PROBE_INTERVAL):
+                    continue
+                self._last_wifi_probe[udid] = now
+                try:
+                    value = await asyncio.wait_for(entry.lockdown.get_value(key="DeviceName"), WIFI_PROBE_TIMEOUT)
+                    if not value:
+                        raise ConnectionError("Wi-Fi device did not return its name")
+                except Exception as exc:
+                    log.warning("Wi-Fi session probe failed for %s: %s", udid, exc)
+                    await self._close(entry)
+                    self.devices.pop(udid, None)
+                    self._wifi_addresses.pop(udid, None)
+                    self._last_wifi_probe.pop(udid, None)
+                    self._last_wifi_scan = 0.0
+                    scan_wifi = True
+
             found: dict[str, str] = {}
             devids: dict[str, int] = {}
             try:
@@ -65,7 +93,8 @@ class DeviceManager:
             else:
                 self.usbmux_error = None
 
-            if scan_wifi:
+            if scan_wifi and (not self._last_wifi_scan or now - self._last_wifi_scan >= WIFI_SCAN_INTERVAL):
+                self._last_wifi_scan = now
                 wifi_seen: set[str] = set()
                 scan_completed = False
                 try:
@@ -92,13 +121,18 @@ class DeviceManager:
                 if scan_completed:
                     for udid in list(self._wifi_lockdowns):
                         if udid not in wifi_seen:
-                            stale = self._wifi_lockdowns.pop(udid)
                             entry = self.devices.get(udid)
+                            if entry and entry.connection == "WiFi" and entry.lockdown is self._wifi_lockdowns[udid]:
+                                continue
+                            stale = self._wifi_lockdowns.pop(udid)
                             if entry is None or entry.lockdown is not stale:
                                 await self._close_quietly(stale)
                             self._wifi_addresses.pop(udid, None)
             for udid in self._wifi_lockdowns:
                 found.setdefault(udid, "WiFi")
+            for udid, entry in self.devices.items():
+                if entry.connection == "WiFi" and entry.lockdown is not None:
+                    found.setdefault(udid, "WiFi")
 
             # Drop devices that went away
             for udid in list(self.devices):
@@ -268,7 +302,8 @@ class DeviceManager:
         for obj in (entry.afc, entry.lockdown):
             if obj is not None:
                 await self._close_quietly(obj)
-        self._wifi_lockdowns.pop(entry.udid, None)
+        if self._wifi_lockdowns.get(entry.udid) is entry.lockdown:
+            self._wifi_lockdowns.pop(entry.udid, None)
 
     @staticmethod
     async def _close_quietly(obj: Any) -> None:
@@ -283,6 +318,11 @@ class DeviceManager:
         for entry in list(self.devices.values()):
             await self._close(entry)
         self.devices.clear()
+        for ld in self._wifi_lockdowns.values():
+            await self._close_quietly(ld)
+        self._wifi_lockdowns.clear()
+        self._wifi_addresses.clear()
+        self._last_wifi_probe.clear()
 
 
 def _carrier(bundles: Any) -> Optional[str]:
