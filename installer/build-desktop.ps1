@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds the self-contained Windows desktop application (EXE + support files).
 
