@@ -12,6 +12,8 @@ from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import iterate_in_threadpool
@@ -110,6 +112,13 @@ async def _no_cache_ui(request: Request, call_next):
     if request.url.path == "/" or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _localized_http_error(request, exc):
+    if isinstance(exc.detail, str):
+        exc.detail = i18n.translate_message(exc.detail)
+    return await http_exception_handler(request, exc)
 
 
 @app.exception_handler(KeyError)
@@ -642,7 +651,10 @@ async def music_job_confirm(job_id: str, body: dict[str, Any]):
 
 
 def _public_job(job: dict) -> dict:
-    return {k: v for k, v in job.items() if k != "cancel" and not k.startswith("_")}
+    return {
+        k: i18n.translate_message(v) if k in ("error", "warning", "message") and isinstance(v, str) else v
+        for k, v in job.items() if k != "cancel" and not k.startswith("_")
+    }
 
 
 # ---------------- iCloud Photos (items not on the iPhone) ----------------

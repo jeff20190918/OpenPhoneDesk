@@ -8,13 +8,42 @@ variable, which asyncio tasks and asyncio.to_thread inherit. Plain threads don't
 """
 
 import contextvars
+import json
+import re
+from pathlib import Path
 from typing import Any, Callable
 
 from .lang_pt import PT
 from .lang_zh_tw import ZH_TW
 
 LANGUAGES = {"pt": PT, "zh-TW": ZH_TW}
+_messages = Path(__file__).with_name("locales") / "messages.json"
+if _messages.exists():
+    for _lang, _entries in json.loads(_messages.read_text(encoding="utf-8")).items():
+        LANGUAGES[_lang] = {**LANGUAGES.get(_lang, {}), **_entries}
 current = contextvars.ContextVar("lang", default="en")
+
+
+def translate_message(text: str) -> str:
+    """Translate known messages, including formatted messages from device jobs."""
+    entries = LANGUAGES.get(current.get(), {})
+    if text in entries:
+        return entries[text]
+    for source, target in entries.items():
+        if "{v" not in source:
+            continue
+        fields = re.findall(r"\{v\d+\}", source)
+        if not fields:
+            continue
+        pattern = re.escape(source)
+        for field in fields:
+            pattern = pattern.replace(re.escape(field), "(.*?)", 1)
+        match = re.fullmatch(pattern, text, re.DOTALL)
+        if match:
+            for field, value in zip(fields, match.groups()):
+                target = target.replace(field, value)
+            return target
+    return text
 
 
 def _(text: str, **values: Any) -> str:

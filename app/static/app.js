@@ -4,7 +4,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const enc = encodeURIComponent;
 // Locale for dates and numbers, following the UI language (LANG comes from i18n.js)
-const LOCALE = LANG === "pt" ? "pt-BR" : LANG === "zh-TW" ? "zh-TW" : "en-US";
+const LOCALE = LANG === "pt" ? "pt-BR" : LANG === "en" ? "en-US" : LANG;
 
 const state = {
   devices: [],
@@ -89,17 +89,17 @@ function uploadMusicFiles(form, fileCount) {
       const progress = percent == null ? "" : ` · ${percent}%`;
       const bytes = event.lengthComputable ? ` · ${fmtBytes(event.loaded)} / ${fmtBytes(event.total)}` : "";
       $("#mu-job").hidden = false;
-      $("#mu-job").textContent = `正在傳送 ${fileCount} 首音樂檔到電腦${progress}${bytes}；完成後才開始 iPhone 曲庫作業。`;
+      $("#mu-job").textContent = t("正在傳送 {v0} 首音樂檔到電腦{v1}{v2}；完成後才開始 iPhone 曲庫作業。", {v0: (fileCount), v1: (progress), v2: (bytes)});
     };
     xhr.onload = () => {
       let data;
       try { data = JSON.parse(xhr.responseText); }
-      catch { reject(new Error("音樂上傳沒有收到有效回應。")); return; }
+      catch { reject(new Error(t("音樂上傳沒有收到有效回應。"))); return; }
       if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(data.detail || xhr.statusText)); return; }
       resolve(data);
     };
-    xhr.onerror = () => reject(new Error("音樂檔傳送失敗，請檢查本機程式是否仍在執行。"));
-    xhr.onabort = () => reject(new Error("音樂檔傳送已中止。"));
+    xhr.onerror = () => reject(new Error(t("音樂檔傳送失敗，請檢查本機程式是否仍在執行。")));
+    xhr.onabort = () => reject(new Error(t("音樂檔傳送已中止。")));
     xhr.send(form);
   });
 }
@@ -319,7 +319,7 @@ function renderMusic() {
       : String(left).localeCompare(String(right), LOCALE, { numeric: true, sensitivity: "base" });
     return order * (sortDirection === "desc" ? -1 : 1);
   });
-  $("#mu-count").textContent = `${tracks.length} 首歌曲 · iOS 曲庫版本 ${data.user_version}`;
+  $("#mu-count").textContent = t("{v0} 首歌曲 · iOS 曲庫版本 {v1}", {v0: (tracks.length), v1: (data.user_version)});
   $("#mu-status").textContent = "";
   const body = $("#mu-table tbody");
   body.replaceChildren();
@@ -353,14 +353,14 @@ function renderMusic() {
   const playlistBody = $("#mu-playlists tbody"); playlistBody.replaceChildren();
   for (const playlist of data.playlists || []) {
     const tr = document.createElement("tr");
-    const name = document.createElement("td"); name.textContent = playlist.name || "（未命名）"; tr.append(name);
-    const type = document.createElement("td"); type.textContent = playlist.is_smart ? "智慧型" : playlist.is_primary ? "系統清單" : "一般清單"; tr.append(type);
+    const name = document.createElement("td"); name.textContent = playlist.name || t("（未命名）"); tr.append(name);
+    const type = document.createElement("td"); type.textContent = playlist.is_smart ? t("智慧型") : playlist.is_primary ? t("系統清單") : t("一般清單"); tr.append(type);
     const count = document.createElement("td"); count.className = "num"; count.textContent = String(playlist.members?.length ?? "—"); tr.append(count);
     const action = document.createElement("td"); action.className = "act";
     if (!playlist.is_primary && !playlist.is_smart && !playlist.is_hidden) {
-      const edit = document.createElement("button"); edit.className = "btn small"; edit.textContent = "編輯內容";
+      const edit = document.createElement("button"); edit.className = "btn small"; edit.textContent = t("編輯內容");
       edit.onclick = () => editMusicPlaylist(playlist); action.append(edit);
-      const button = document.createElement("button"); button.className = "btn small danger"; button.textContent = "刪除清單";
+      const button = document.createElement("button"); button.className = "btn small danger"; button.textContent = t("刪除清單");
       button.onclick = () => startMusicJob(`/api/devices/${enc(state.udid)}/music/playlists/delete`, { playlist_id: playlist.id }); action.append(button);
     }
     tr.append(action); playlistBody.append(tr);
@@ -388,13 +388,13 @@ function renderPlaylistEditor() {
     const label = document.createElement("label"); label.className = "music-pick-row";
     const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = state.musicPlaylistTrackIds.has(track.id);
     checkbox.onchange = () => { checkbox.checked ? state.musicPlaylistTrackIds.add(track.id) : state.musicPlaylistTrackIds.delete(track.id); renderPlaylistEditorCount(); };
-    const text = document.createElement("span"); text.textContent = `${track.title || "（未命名）"} · ${track.artist || "—"} · ${track.album || "—"}`;
+    const text = document.createElement("span"); text.textContent = `${track.title || t("（未命名）")} · ${track.artist || "—"} · ${track.album || "—"}`;
     label.append(checkbox, text); list.append(label);
   }
   renderPlaylistEditorCount();
 }
 
-function renderPlaylistEditorCount() { $("#mu-pl-count").textContent = `已選取 ${state.musicPlaylistTrackIds.size} 首歌曲`; }
+function renderPlaylistEditorCount() { $("#mu-pl-count").textContent = t("已選取 {v0} 首歌曲", {v0: (state.musicPlaylistTrackIds.size)}); }
 
 function editMusicPlaylist(playlist) {
   state.musicPlaylistEditing = playlist;
@@ -409,34 +409,34 @@ async function saveMusicPlaylistEdit() {
   const playlist = state.musicPlaylistEditing;
   if (!playlist) return;
   const name = $("#mu-pl-name").value.trim();
-  if (!name) { toast("播放清單名稱不能空白。", true); return; }
+  if (!name) { toast(t("播放清單名稱不能空白。"), true); return; }
   $("#dlg-playlist-edit").close();
   const path = `/api/devices/${enc(state.udid)}/music/playlists/edit`;
   let plan;
   try { plan = await api(path + "/preview", { json: { playlist_id: playlist.id, name, track_ids: [...state.musicPlaylistTrackIds] } }); }
   catch (error) { toast(error.message, true); return; }
   const cancel = () => api(path + "/cancel", { json: { token: plan.transactionToken } });
-  if (!plan.hasChanges) { await cancel(); await ask("播放清單沒有變更", "名稱與歌曲順序都和目前相同。", "關閉"); return; }
+  if (!plan.hasChanges) { await cancel(); await ask(t("播放清單沒有變更"), t("名稱與歌曲順序都和目前相同。"), t("關閉")); return; }
   if (!plan.canApply) {
     await cancel();
-    await ask("無法安全套用播放清單變更", `${plan.note || "曲庫版本或資料表結構不符合目前實驗交易資格。"}\n\niPhone 未變更。`, "知道了");
+    await ask(t("無法安全套用播放清單變更"), t("{v0}\n\niPhone 未變更。", {v0: (plan.note || t("曲庫版本或資料表結構不符合目前實驗交易資格。"))}), t("知道了"));
     return;
   }
   if (!$("#mu-experimental").checked) {
     await cancel();
-    await ask("需要啟用實驗模式", "播放清單內容／排序編輯目前只允許 iOS 27.3 Beta 實驗模式。請先勾選頁面上的實驗模式，再重新預覽。", "知道了");
+    await ask(t("需要啟用實驗模式"), t("播放清單內容／排序編輯目前只允許 iOS 27.3 Beta 實驗模式。請先勾選頁面上的實驗模式，再重新預覽。"), t("知道了"));
     return;
   }
   const titleFor = (id) => musicTrack(id)?.title || id;
   const details = [
-    `名稱：${plan.oldName} → ${plan.newName}`,
-    `新增歌曲：${plan.addedTrackIds?.length || 0}${plan.addedTrackIds?.length ? `（${plan.addedTrackIds.slice(0, 10).map(titleFor).join("、")}）` : ""}`,
-    `移除歌曲：${plan.removedTrackIds?.length || 0}${plan.removedTrackIds?.length ? `（${plan.removedTrackIds.slice(0, 10).map(titleFor).join("、")}）` : ""}`,
-    `歌曲順序：${plan.reordered ? "會調整" : "不變"}`,
-    "此交易會先備份曲庫，並核對播放清單以外的曲庫資料沒有改變。",
+    t("名稱：{v0} → {v1}", {v0: (plan.oldName), v1: (plan.newName)}),
+    t("新增歌曲：{v0}{v1}", {v0: (plan.addedTrackIds?.length || 0), v1: (plan.addedTrackIds?.length ? `（${plan.addedTrackIds.slice(0, 10).map(titleFor).join("、")}）` : "")}),
+    t("移除歌曲：{v0}{v1}", {v0: (plan.removedTrackIds?.length || 0), v1: (plan.removedTrackIds?.length ? `（${plan.removedTrackIds.slice(0, 10).map(titleFor).join("、")}）` : "")}),
+    t("歌曲順序：{v0}", {v0: (plan.reordered ? t("會調整") : t("不變"))}),
+    t("此交易會先備份曲庫，並核對播放清單以外的曲庫資料沒有改變。"),
     plan.note || "",
   ].join("\n");
-  const accepted = await ask("確認播放清單變更", details, "備份並套用", true);
+  const accepted = await ask(t("確認播放清單變更"), details, t("備份並套用"), true);
   if (!accepted) { await cancel(); return; }
   await startMusicJob(path + "/apply", { token: plan.transactionToken });
 }
@@ -451,7 +451,7 @@ function renderMusicSelection() {
     row.setAttribute("aria-selected", String(selected));
     row.querySelector("input[type=checkbox]").checked = selected;
   }
-  $("#mu-selection").textContent = ids.length ? `已選取 ${ids.length} 首歌曲` : "尚未選取歌曲";
+  $("#mu-selection").textContent = ids.length ? t("已選取 {v0} 首歌曲", {v0: (ids.length)}) : t("尚未選取歌曲");
   const busy = state.musicUploadInProgress || !!state.musicJob && ["running", "awaiting_confirmation"].includes(state.musicJob.status);
   $("#mu-delete").disabled = !ids.length || busy;
   $("#mu-edit").disabled = ids.length !== 1 || busy;
@@ -464,23 +464,23 @@ async function openMusic(force = false) {
   if (!state.udid || state.view !== "music") return;
   if (!force && state.musicFor === state.udid && state.music) { renderMusic(); return; }
   const udid = state.udid;
-  $("#mu-status").textContent = "正在讀取 iPhone 音樂曲庫…";
+  $("#mu-status").textContent = t("正在讀取 iPhone 音樂曲庫…");
   try {
     state.music = await api(`/api/devices/${enc(udid)}/music`);
     state.musicFor = udid;
     state.musicSelected.clear();
     state.musicLastClicked = null;
     renderMusic();
-  } catch (e) { $("#mu-status").textContent = `讀取失敗：${e.message}`; }
+  } catch (e) { $("#mu-status").textContent = t("讀取失敗：{v0}", {v0: (e.message)}); }
 }
 
 async function startMusicJob(path, json) {
   if (state.musicUploadInProgress) {
-    toast("音樂檔仍在傳送至電腦，請等傳送完成。", true);
+    toast(t("音樂檔仍在傳送至電腦，請等傳送完成。"), true);
     return;
   }
   if (state.musicJob && ["running", "awaiting_confirmation"].includes(state.musicJob.status)) {
-    const message = "音樂操作仍在進行中；請先等目前工作完成。";
+    const message = t("音樂操作仍在進行中；請先等目前工作完成。");
     $("#mu-job").hidden = false;
     $("#mu-job").textContent = message;
     toast(message, true);
@@ -503,40 +503,40 @@ async function startMusicJob(path, json) {
   } catch (e) {
     state.musicJobSelection = null;
     $("#mu-job").hidden = false;
-    $("#mu-job").textContent = `無法啟動音樂操作：${e.message}`;
+    $("#mu-job").textContent = t("無法啟動音樂操作：{v0}", {v0: (e.message)});
     toast(e.message, true);
   }
 }
 
 function musicConfirmText(event, action) {
-  const lines = [event.prompt || "請確認這項音樂變更。"];
+  const lines = [event.prompt || t("請確認這項音樂變更。")];
   if (Number(state.music?.user_version) === 2420000 && ["add", "delete"].includes(action)) {
-    lines.unshift("iOS 27.3 Beta 音樂寫入尚未完成真機驗證；確認後才會開始寫入 iPhone。");
+    lines.unshift(t("iOS 27.3 Beta 音樂寫入尚未完成真機驗證；確認後才會開始寫入 iPhone。"));
   }
-  if (event.tracks != null) lines.push(`歌曲數：${event.tracks}`);
-  if (event.playlists != null) lines.push(`播放清單數：${event.playlists}`);
+  if (event.tracks != null) lines.push(t("歌曲數：{v0}", {v0: (event.tracks)}));
+  if (event.playlists != null) lines.push(t("播放清單數：{v0}", {v0: (event.playlists)}));
   if (Number(event.journal_reconciliation) > 0) {
-    lines.push(`本機管理日誌將依完整曲庫快照調和 ${event.journal_reconciliation} 筆已不存在項目，並保留舊日誌副本；此步驟不會寫入 iPhone。`);
+    lines.push(t("本機管理日誌將依完整曲庫快照調和 {v0} 筆已不存在項目，並保留舊日誌副本；此步驟不會寫入 iPhone。", {v0: (event.journal_reconciliation)}));
   }
-  if (event.name) lines.push(`清單名稱：${event.name}`);
+  if (event.name) lines.push(t("清單名稱：{v0}", {v0: (event.name)}));
   if (typeof event.selection === "string") {
     if (action === "delete") {
       const tracks = (state.musicJobSelection?.trackIds || []).map(musicTrack).filter(Boolean);
-      const details = tracks.slice(0, 20).map((track) => `• ${track.title || "（未命名）"} · ${track.artist || "—"}`);
+      const details = tracks.slice(0, 20).map((track) => `• ${track.title || t("（未命名）")} · ${track.artist || "—"}`);
       if (details.length) {
-        if (tracks.length > details.length) details.push(`…另有 ${tracks.length - details.length} 首`);
-        lines.push(`\n刪除歌曲：\n${details.join("\n")}`);
+        if (tracks.length > details.length) details.push(t("…另有 {v0} 首", {v0: (tracks.length - details.length)}));
+        lines.push(t("\n刪除歌曲：\n{v0}", {v0: (details.join("\n"))}));
       }
     } else if (action === "playlist_delete") {
       const playlist = state.music?.playlists?.find((item) => String(item.id) === state.musicJobSelection?.playlistId);
       if (playlist) {
-        lines.push(`\n播放清單：${playlist.name || "（未命名）"}`);
-        lines.push(`清單歌曲數：${playlist.members?.length ?? 0}`);
+        lines.push(t("\n播放清單：{v0}", {v0: (playlist.name || t("（未命名）"))}));
+        lines.push(t("清單歌曲數：{v0}", {v0: (playlist.members?.length ?? 0)}));
       }
     }
   } else if (event.selection && typeof event.selection === "object") {
     const summary = JSON.stringify(event.selection, null, 2);
-    if (summary && summary !== "{}" && summary !== "[]") lines.push(`\n變更明細：\n${summary.slice(0, 5000)}`);
+    if (summary && summary !== "{}" && summary !== "[]") lines.push(t("\n變更明細：\n{v0}", {v0: (summary.slice(0, 5000))}));
   }
   return lines.join("\n");
 }
@@ -548,40 +548,40 @@ async function pollMusicJob() {
     const job = await api(`/api/music/jobs/${active.id}`);
     state.musicPollFailures = 0;
     state.musicJob = job;
-    const phaseLabels = { starting: "準備音樂引擎", connecting: "正在連線並讀取曲庫", executing: "正在套用已確認的變更", cancelling: "正在取消", export: "正在匯出音訊", index_audio: "正在核對音訊", metadata: "正在更新標籤", delete: "正在刪除歌曲", push: "正在加入歌曲" };
+    const phaseLabels = { starting: t("準備音樂引擎"), connecting: t("正在連線並讀取曲庫"), executing: t("正在套用已確認的變更"), cancelling: t("正在取消"), export: t("正在匯出音訊"), index_audio: t("正在核對音訊"), metadata: t("正在更新標籤"), delete: t("正在刪除歌曲"), push: t("正在加入歌曲") };
     const progress = job.progress;
-    const unitLabels = { tracks: "首", batches: "批", files: "個檔案" };
+    const unitLabels = { tracks: t("首"), batches: t("批"), files: t("個檔案") };
     const countText = progress?.total != null ? `${progress.done ?? 0}/${progress.total}${progress.unit ? ` ${unitLabels[progress.unit] || progress.unit}` : ""}` : "";
     const percentText = Number.isFinite(progress?.percent) ? `${Math.round(progress.percent)}%` : "";
-    const etaText = progress?.eta_ms > 0 ? `預估剩餘 ${Math.ceil(progress.eta_ms / 1000)} 秒` : "";
+    const etaText = progress?.eta_ms > 0 ? t("預估剩餘 {v0} 秒", {v0: (Math.ceil(progress.eta_ms / 1000))}) : "";
     const progressText = [progress?.title, countText, percentText, etaText, progress?.message].filter(Boolean).join(" · ");
-    const elapsed = state.musicJobStarted ? `（已等待 ${Math.floor((Date.now() - state.musicJobStarted) / 1000)} 秒）` : "";
+    const elapsed = state.musicJobStarted ? t("（已等待 {v0} 秒）", {v0: (Math.floor((Date.now() - state.musicJobStarted) / 1000))}) : "";
     const quietSeconds = job.last_event_at ? Math.max(0, Math.floor(Date.now() / 1000 - job.last_event_at)) : 0;
-    const quietHint = job.status === "running" && quietSeconds >= 20 ? ` · 引擎 ${quietSeconds} 秒沒有回報新進度，工作仍在執行；請勿重複按刪除` : "";
-    const cacheHint = job.cache_counts ? ` · 指紋快取重用 ${job.cache_counts.reused} 首、新存 ${job.cache_counts.stored} 首` : "";
+    const quietHint = job.status === "running" && quietSeconds >= 20 ? t(" · 引擎 {v0} 秒沒有回報新進度，工作仍在執行；請勿重複按刪除", {v0: (quietSeconds)}) : "";
+    const cacheHint = job.cache_counts ? t(" · 指紋快取重用 {v0} 首、新存 {v1} 首", {v0: (job.cache_counts.reused), v1: (job.cache_counts.stored)}) : "";
     const skipped = Array.isArray(job.result?.skipped) ? job.result.skipped : [];
-    const skippedText = skipped.map((item) => `${item.path || "音樂檔"}：${item.reason || "未加入"}`).join("\n");
+    const skippedText = skipped.map((item) => `${item.path || t("音樂檔")}：${item.reason || t("未加入")}`).join("\n");
     const fileText = (job.file_progress || []).map((item) => {
       const transfer = item.bytes_total ? `（${fmtBytes(item.bytes_done || 0)} / ${fmtBytes(item.bytes_total)}）` : "";
-      const status = item.status === "verified" ? "已驗證" : item.status === "uploading" ? "傳送中" : item.status === "skipped" ? "略過" : "準備中";
+      const status = item.status === "verified" ? t("已驗證") : item.status === "uploading" ? t("傳送中") : item.status === "skipped" ? t("略過") : t("準備中");
       return `${status}：${item.name}${transfer}${item.reason ? `（${item.reason}）` : ""}`;
     }).join("\n");
-    const line = job.status === "awaiting_confirmation" ? "等待你確認裝置變更…"
-      : job.status === "running" ? `${phaseLabels[job.phase] || job.phase || "執行中"}${progressText ? ` · ${progressText}` : job.message ? ` · ${job.message}` : ""}${elapsed}${quietHint}`
-      : job.status === "done" && skipped.length ? `操作結束，但有 ${skipped.length} 個音樂檔未加入。`
-      : job.status === "done" ? `操作完成。${cacheHint}`
-      : job.status === "blocked" ? "安全檢查未通過。"
-      : job.status === "cancelled" ? "已取消，未執行後續寫入。"
-      : `${job.error || "操作失敗。"}${cacheHint}`;
+    const line = job.status === "awaiting_confirmation" ? t("等待你確認裝置變更…")
+      : job.status === "running" ? `${phaseLabels[job.phase] || job.phase || t("執行中")}${progressText ? ` · ${progressText}` : job.message ? ` · ${job.message}` : ""}${elapsed}${quietHint}`
+      : job.status === "done" && skipped.length ? t("操作結束，但有 {v0} 個音樂檔未加入。", {v0: (skipped.length)})
+      : job.status === "done" ? t("操作完成。{v0}", {v0: (cacheHint)})
+      : job.status === "blocked" ? t("安全檢查未通過。")
+      : job.status === "cancelled" ? t("已取消，未執行後續寫入。")
+      : `${job.error || t("操作失敗。")}${cacheHint}`;
     $("#mu-job").hidden = false;
     const backupPath = job.result?.localBackupDirectory || job.result?.local_backup_directory || job.result?.output_directory;
-    const retainedUploadText = job.retained_upload ? `\n新增未完成，來源音樂已保留在電腦，供恢復前次批次使用：${job.retained_upload}` : "";
-    $("#mu-job").textContent = `${line}${fileText ? `\n${fileText}` : ""}${skippedText ? `\n${skippedText}` : ""}${job.error ? `\n${job.error}` : ""}${retainedUploadText}${backupPath && job.status === "done" ? `\n輸出／保留備份：${backupPath}` : ""}`;
+    const retainedUploadText = job.retained_upload ? t("\n新增未完成，來源音樂已保留在電腦，供恢復前次批次使用：{v0}", {v0: (job.retained_upload)}) : "";
+    $("#mu-job").textContent = `${line}${fileText ? `\n${fileText}` : ""}${skippedText ? `\n${skippedText}` : ""}${job.error ? `\n${job.error}` : ""}${retainedUploadText}${backupPath && job.status === "done" ? t("\n輸出／保留備份：{v0}", {v0: (backupPath)}) : ""}`;
     if (job.confirmation) {
       const key = `${job.id}:${job.confirmation.seq}`;
       if (state.musicConfirmAsked !== key) {
         state.musicConfirmAsked = key;
-        const accepted = await ask("確認音樂變更", musicConfirmText(job.confirmation, job.action), "確認並執行", job.action === "delete" || job.action === "playlist_delete");
+        const accepted = await ask(t("確認音樂變更"), musicConfirmText(job.confirmation, job.action), t("確認並執行"), job.action === "delete" || job.action === "playlist_delete");
         state.musicConfirmPending = { key, accepted };
       }
       if (state.musicConfirmPending?.key === key) {
@@ -603,7 +603,7 @@ async function pollMusicJob() {
   } catch (e) {
     state.musicPollFailures += 1;
     $("#mu-job").hidden = false;
-    $("#mu-job").textContent = `暫時讀不到音樂工作狀態：${e.message}。工作不會因此重新執行；${Math.min(8, state.musicPollFailures)} 秒後重試。`;
+    $("#mu-job").textContent = t("暫時讀不到音樂工作狀態：{v0}。工作不會因此重新執行；{v1} 秒後重試。", {v0: (e.message), v1: (Math.min(8, state.musicPollFailures))});
     setTimeout(pollMusicJob, Math.min(8000, 1000 * 2 ** Math.min(state.musicPollFailures - 1, 3)));
   }
 }
@@ -621,7 +621,7 @@ $("#mu-pl-save").onclick = saveMusicPlaylistEdit;
 $("#mu-add").onclick = () => $("#mu-files").click();
 $("#mu-files").onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = ""; if (!files.length) return;
-  if (state.musicJob && ["running", "awaiting_confirmation"].includes(state.musicJob.status)) { toast("音樂操作進行中，請等它完成。", true); return; }
+  if (state.musicJob && ["running", "awaiting_confirmation"].includes(state.musicJob.status)) { toast(t("音樂操作進行中，請等它完成。"), true); return; }
   state.musicUploadInProgress = true;
   renderMusicSelection();
   try {
@@ -637,7 +637,7 @@ $("#mu-files").onchange = async (e) => {
     await pollMusicJob();
   } catch (error) {
     $("#mu-job").hidden = false;
-    $("#mu-job").textContent = `加入音樂失敗：${error.message}`;
+    $("#mu-job").textContent = t("加入音樂失敗：{v0}", {v0: (error.message)});
     toast(error.message, true);
   } finally {
     state.musicUploadInProgress = false;
@@ -649,12 +649,12 @@ $("#mu-delete").onclick = async () => {
   return startMusicJob(`/api/devices/${enc(state.udid)}/music/delete`, { track_ids: [...state.musicSelected], experimental });
 };
 $("#mu-new-playlist").onclick = async () => {
-  const name = prompt("播放清單名稱"); if (name == null || !name.trim()) return;
+  const name = prompt(t("播放清單名稱")); if (name == null || !name.trim()) return;
   await startMusicJob(`/api/devices/${enc(state.udid)}/music/playlists`, { name: name.trim(), tracks: [...state.musicSelected] });
 };
 $("#mu-edit").onclick = () => {
   const track = musicTrack([...state.musicSelected][0]); if (!track) return;
-  $("#mu-edit-track").textContent = `${track.title || "（未命名）"} · ${track.artist || "—"}`;
+  $("#mu-edit-track").textContent = `${track.title || t("（未命名）")} · ${track.artist || "—"}`;
   $("#mu-tag-error").hidden = true;
   $("#mu-tag-error").textContent = "";
   for (const [id, key] of [["mu-title", "title"], ["mu-artist", "artist"], ["mu-album", "album"], ["mu-album-artist", "album_artist"], ["mu-genre", "genre"], ["mu-composer", "composer"], ["mu-year", "year"], ["mu-track-number", "track_number"]]) $("#" + id).value = track[key] ?? "";
@@ -671,24 +671,24 @@ $("#mu-replace-file").onchange = async (e) => {
     if (!response.ok) { let message = response.statusText; try { message = (await response.json()).detail || message; } catch {} throw new Error(message); }
     const plan = await response.json();
     if (!plan.canApply) {
-      await ask("無法安全套用替換", `已完成預覽，但曲庫版本或資料表結構不符合目前實驗交易資格。\n\n${plan.note || "iPhone 未變更。"}`, "知道了");
+      await ask(t("無法安全套用替換"), t("已完成預覽，但曲庫版本或資料表結構不符合目前實驗交易資格。\n\n{v0}", {v0: (plan.note || t("iPhone 未變更。"))}), t("知道了"));
       await api(`/api/devices/${enc(state.udid)}/music/replace/cancel`, { json: { token: plan.transactionToken } });
       return;
     }
     const lines = [
       `${plan.title || track.title} · ${plan.artist || track.artist}`,
-      `音訊：${plan.oldCodec} → ${plan.newCodec}；取樣率 ${plan.oldSampleRate} → ${plan.newSampleRate} Hz；聲道 ${plan.oldChannels} → ${plan.newChannels}`,
-      `播放次數 ${plan.playCountUser}、跳過次數 ${plan.skipCountUser}、評分 ${plan.userRating}`,
-      `影響播放清單：${plan.affectedPlaylists?.length ? plan.affectedPlaylists.join("、") : "無"}`,
-      "此交易保留歌曲 ID、播放統計、評分與播放清單關聯；原音檔與曲庫備份會保留在電腦。",
+      t("音訊：{v0} → {v1}；取樣率 {v2} → {v3} Hz；聲道 {v4} → {v5}", {v0: (plan.oldCodec), v1: (plan.newCodec), v2: (plan.oldSampleRate), v3: (plan.newSampleRate), v4: (plan.oldChannels), v5: (plan.newChannels)}),
+      t("播放次數 {v0}、跳過次數 {v1}、評分 {v2}", {v0: (plan.playCountUser), v1: (plan.skipCountUser), v2: (plan.userRating)}),
+      t("影響播放清單：{v0}", {v0: (plan.affectedPlaylists?.length ? plan.affectedPlaylists.join("、") : t("無"))}),
+      t("此交易保留歌曲 ID、播放統計、評分與播放清單關聯；原音檔與曲庫備份會保留在電腦。"),
       plan.note || "",
     ].filter(Boolean).join("\n");
     if (!$("#mu-experimental").checked) {
-      await ask("需要啟用實驗模式", "這項音檔替換只適用於已完整建模但尚未真機驗證的 iOS 27.3 Beta。\n請先勾選頁面上的實驗模式，再重新預覽。\n\n" + lines, "知道了");
+      await ask(t("需要啟用實驗模式"), t("這項音檔替換只適用於已完整建模但尚未真機驗證的 iOS 27.3 Beta。\n請先勾選頁面上的實驗模式，再重新預覽。\n\n") + lines, t("知道了"));
       await api(`/api/devices/${enc(state.udid)}/music/replace/cancel`, { json: { token: plan.transactionToken } });
       return;
     }
-    const accepted = await ask("確認替換音檔", lines, "建立備份並替換", true);
+    const accepted = await ask(t("確認替換音檔"), lines, t("建立備份並替換"), true);
     if (!accepted) { await api(`/api/devices/${enc(state.udid)}/music/replace/cancel`, { json: { token: plan.transactionToken } }); return; }
     state.musicJob = await api(`/api/devices/${enc(state.udid)}/music/replace/apply`, { json: { token: plan.transactionToken, experimental: true } });
     state.musicJobStarted = Date.now();
@@ -701,19 +701,19 @@ $("#mu-save-tags").onclick = async () => {
   if (!track) return;
   const fields = {};
   const cleared = [];
-  for (const [key, id, label] of [["title", "mu-title", "歌曲名稱"], ["artist", "mu-artist", "演出者"], ["album", "mu-album", "專輯"], ["album_artist", "mu-album-artist", "專輯演出者"], ["genre", "mu-genre", "曲風"], ["composer", "mu-composer", "作曲者"], ["year", "mu-year", "年份"], ["track_number", "mu-track-number", "曲目編號"]]) {
+  for (const [key, id, label] of [["title", "mu-title", t("歌曲名稱")], ["artist", "mu-artist", t("演出者")], ["album", "mu-album", t("專輯")], ["album_artist", "mu-album-artist", t("專輯演出者")], ["genre", "mu-genre", t("曲風")], ["composer", "mu-composer", t("作曲者")], ["year", "mu-year", t("年份")], ["track_number", "mu-track-number", t("曲目編號")]]) {
     const value = $("#" + id).value;
     if (value === String(track[key] ?? "")) continue;
     if (value === "") { cleared.push(label); continue; }
     fields[key] = value;
   }
   if (cleared.length) {
-    $("#mu-tag-error").textContent = `目前不支援清空標籤欄位：${cleared.join("、")}。請填入新值或還原原值。`;
+    $("#mu-tag-error").textContent = t("目前不支援清空標籤欄位：{v0}。請填入新值或還原原值。", {v0: (cleared.join("、"))});
     $("#mu-tag-error").hidden = false;
     return;
   }
   if (!Object.keys(fields).length) {
-    $("#mu-tag-error").textContent = "沒有欄位變更。";
+    $("#mu-tag-error").textContent = t("沒有欄位變更。");
     $("#mu-tag-error").hidden = false;
     return;
   }
@@ -2960,7 +2960,9 @@ function numericVersion(version) {
   return value.split(".").map(Number);
 }
 function compareAppVersions(a, b) {
-  const left = numericVersion(a), right = numericVersion(b);
+  // The first public release used 27.3.0 for iOS 27.3.
+  const normalize = version => /^v?27\.3\.0$/i.test(String(version).trim()) ? "0.27.3" : version;
+  const left = numericVersion(normalize(a)), right = numericVersion(normalize(b));
   if (!left || !right) return null;
   for (let i = 0; i < Math.max(left.length, right.length); i++) {
     const difference = (left[i] || 0) - (right[i] || 0);

@@ -31,8 +31,8 @@ $FfmpegBuild = "ffmpeg-$FfmpegVersion-essentials_build"
 $FfmpegArchive = Join-Path $BuildDir "$FfmpegBuild.zip"
 $FfmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$FfmpegVersion/$FfmpegBuild.zip"
 $FfmpegSha256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
-$InitPy = Get-Content (Join-Path $Root "app\\__init__.py") -Raw
-if ($InitPy -notmatch '__version__\\s*=\\s*"([0-9]+(?:\\.[0-9]+){1,3})"') { throw "APP version not found in app\\__init__.py" }
+$InitPy = Get-Content (Join-Path $Root "app\__init__.py") -Raw
+if ($InitPy -notmatch '__version__\s*=\s*"([0-9]+(?:\.[0-9]+){1,3})"') { throw "APP version not found in app\__init__.py" }
 $Version = $Matches[1]
 $VersionParts = @($Version.Split('.') | ForEach-Object { [int]$_ })
 while ($VersionParts.Count -lt 4) { $VersionParts += 0 }
@@ -166,6 +166,7 @@ $Args = @(
     "--workpath", $WorkDir,
     "--specpath", $SpecDir,
     "--add-data", "$(Join-Path $Root 'app\static');app/static",
+    "--add-data", "$(Join-Path $Root 'app\locales');app/locales",
     "--add-data", "$(Join-Path $StageDir 'native-music');native-music",
     "--add-data", "$(Join-Path $StageDir 'ffmpeg');ffmpeg",
     "--add-data", "$(Join-Path $Root 'installer\app.ico');.",
