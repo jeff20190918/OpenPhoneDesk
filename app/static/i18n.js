@@ -34,6 +34,7 @@ function t(text, vars) {
 function setLang(lang) {
   if (!(lang in LANGS)) return;
   try { localStorage.setItem("lang", lang); } catch {}
+  try { sessionStorage.setItem("language-reload", "1"); } catch {}
   document.cookie = `lang=${lang}; path=/; max-age=31536000; SameSite=Lax`;
   location.reload();
 }

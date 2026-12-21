@@ -174,8 +174,7 @@ async function refreshDevicesOnce(wifi = false) {
   const targetMissing = state.wifiReconnectUDID
     && !previous.some((d) => d.udid === state.wifiReconnectUDID && !d.error);
   const retryWifi = targetMissing && Date.now() - state.lastWifiScanAt >= 12000;
-  const wifiConnected = previous.some((d) => d.connection === "WiFi" && !d.error);
-  wifi = wifi || !!retryWifi || (wifiConnected && Date.now() - state.lastWifiScanAt >= 15000);
+  wifi = wifi || !!retryWifi;
   if (wifi) state.lastWifiScanAt = Date.now();
   if (wifi) btn.classList.add("spin");
   try {
@@ -3023,6 +3022,11 @@ $("#versions-ios").onclick = () => {
   $("#dlg-versions").close();
   showView("update");
 };
-refreshDevices(true);
+let languageReload = false;
+try {
+  languageReload = sessionStorage.getItem("language-reload") === "1";
+  sessionStorage.removeItem("language-reload");
+} catch {}
+refreshDevices(!languageReload);
 pollUpdate();  // an update may already be running (e.g. after reloading the page)
 setInterval(() => { if (!document.hidden) refreshDevices(false); }, 4000);
