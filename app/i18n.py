@@ -21,6 +21,10 @@ _messages = Path(__file__).with_name("locales") / "messages.json"
 if _messages.exists():
     for _lang, _entries in json.loads(_messages.read_text(encoding="utf-8")).items():
         LANGUAGES[_lang] = {**LANGUAGES.get(_lang, {}), **_entries}
+_device_data = Path(__file__).with_name("locales") / "device-data.json"
+if _device_data.exists():
+    for _lang, _entries in json.loads(_device_data.read_text(encoding="utf-8")).items():
+        LANGUAGES[_lang] = {**LANGUAGES.get(_lang, {}), **_entries}
 current = contextvars.ContextVar("lang", default="en")
 
 

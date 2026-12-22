@@ -93,6 +93,13 @@ class DeviceManager:
             else:
                 self.usbmux_error = None
 
+            # A cable can be removed during the Bonjour cooldown. Scan immediately
+            # so the USB entry can be handed over to the network session.
+            if any(e.connection == "USB" and found.get(udid) != "USB"
+                   for udid, e in self.devices.items()):
+                scan_wifi = True
+                self._last_wifi_scan = 0.0
+
             if scan_wifi and (not self._last_wifi_scan or now - self._last_wifi_scan >= WIFI_SCAN_INTERVAL):
                 self._last_wifi_scan = now
                 wifi_seen: set[str] = set()
@@ -106,15 +113,15 @@ class DeviceManager:
                         self._wifi_addresses[ld.udid] = str(ip)
                         found.setdefault(ld.udid, "WiFi")
                         entry = self.devices.get(ld.udid)
-                        if found.get(ld.udid) == "USB" or (entry and entry.connection == "WiFi" and entry.lockdown):
-                            # USB is preferred, or the existing direct TCP session is already in use.
+                        if entry and entry.connection == "WiFi" and entry.lockdown:
+                            # Keep the active TCP session.
                             await self._close_quietly(ld)
                         else:
                             previous = self._wifi_lockdowns.get(ld.udid)
                             if previous is not None and previous is not ld:
                                 await self._close_quietly(previous)
                             self._wifi_lockdowns[ld.udid] = ld
-                            found[ld.udid] = "WiFi"
+                            found.setdefault(ld.udid, "WiFi")
                     scan_completed = True
                 except Exception as e:
                     log.warning("Wi-Fi discovery failed: %s", e)
@@ -122,12 +129,24 @@ class DeviceManager:
                     for udid in list(self._wifi_lockdowns):
                         if udid not in wifi_seen:
                             entry = self.devices.get(udid)
-                            if entry and entry.connection == "WiFi" and entry.lockdown is self._wifi_lockdowns[udid]:
+                            if entry and entry.connection in ("USB", "WiFi"):
                                 continue
                             stale = self._wifi_lockdowns.pop(udid)
                             if entry is None or entry.lockdown is not stale:
                                 await self._close_quietly(stale)
                             self._wifi_addresses.pop(udid, None)
+            # Verify a retained network connection before promoting it after USB removal.
+            for udid, ld in list(self._wifi_lockdowns.items()):
+                entry = self.devices.get(udid)
+                if entry and entry.connection == "USB" and found.get(udid) != "USB":
+                    try:
+                        value = await asyncio.wait_for(ld.get_value(key="DeviceName"), WIFI_PROBE_TIMEOUT)
+                        if not value:
+                            raise ConnectionError("Wi-Fi device did not return its name")
+                    except Exception:
+                        self._wifi_lockdowns.pop(udid, None)
+                        self._wifi_addresses.pop(udid, None)
+                        await self._close_quietly(ld)
             for udid in self._wifi_lockdowns:
                 found.setdefault(udid, "WiFi")
             for udid, entry in self.devices.items():
@@ -148,6 +167,10 @@ class DeviceManager:
                     and entry.devid != devids[udid]
                 if entry is None or entry.connection != conn or mux_changed:
                     if entry:
+                        if (conn == "USB" and entry.connection == "WiFi"
+                                and self._wifi_lockdowns.get(udid) is entry.lockdown):
+                            # Keep the verified network session ready for the next cable removal.
+                            entry.lockdown = None
                         await self._close(entry)
                     entry = DeviceEntry(
                         udid=udid,
@@ -179,12 +202,12 @@ class DeviceManager:
             ld = await self._connect(entry)
             entry.info = dict(ld.all_values)
             entry.info.update(disk={}, battery={}, wifi_enabled=None)
-            # Optional extras. A locked iPhone (e.g. right after a reboot) may never answer some domains:
-            # give up on the rest, and reconnect so the late reply doesn't desync the session.
+            # Read Wi-Fi first so an optional disk or battery timeout cannot hide its state.
+            # Reconnect after a timeout so a late reply cannot desync the session.
             reads = (
+                ("wifi_enabled", WIRELESS_DOMAIN, "EnableWifiConnections"),
                 ("disk", "com.apple.disk_usage", None),
                 ("battery", "com.apple.mobile.battery", None),
-                ("wifi_enabled", WIRELESS_DOMAIN, "EnableWifiConnections"),
             )
             for name, domain, key in reads:
                 try:

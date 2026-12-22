@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.device import DeviceEntry, DeviceManager
@@ -38,6 +39,56 @@ class WifiSessionTests(unittest.IsolatedAsyncioTestCase):
         manager.devices[client.udid] = DeviceEntry(client.udid, "WiFi", lockdown=client)
         manager._wifi_lockdowns[client.udid] = client
         return manager
+
+    async def test_wifi_state_survives_optional_disk_timeout(self):
+        client = Lockdown()
+        calls = []
+
+        async def read(domain=None, key=None):
+            calls.append((domain, key))
+            if domain == "com.apple.disk_usage":
+                raise asyncio.TimeoutError()
+            return True
+
+        client.get_value = read
+        replacement = Lockdown()
+        manager = DeviceManager()
+        entry = DeviceEntry(client.udid, "USB")
+        with patch.object(manager, "_connect", new=AsyncMock(side_effect=[client, replacement])):
+            await manager._ensure_lockdown(entry)
+        self.assertTrue(entry.info["wifi_enabled"])
+        self.assertEqual(calls[0], ("com.apple.mobile.wireless_lockdown", "EnableWifiConnections"))
+        client.aclose.assert_awaited_once()
+
+    async def test_usb_removal_promotes_retained_wifi_during_cooldown(self):
+        usb, wifi = Lockdown("USB"), Lockdown("Wi-Fi")
+        manager = DeviceManager()
+        manager.devices[usb.udid] = DeviceEntry(usb.udid, "USB", lockdown=usb, devid=1)
+        mux = SimpleNamespace(serial=usb.udid, is_usb=True, devid=1)
+        with patch("app.device.usbmux.list_devices", new=AsyncMock(return_value=[mux])), \
+             patch("app.device.get_mobdev2_lockdowns", discovery(wifi)):
+            first = await manager.list_devices(scan_wifi=True)
+        self.assertEqual(first[0]["connection"], "USB")
+        self.assertIs(manager._wifi_lockdowns[usb.udid], wifi)
+        wifi.aclose.assert_not_awaited()
+        with patch("app.device.usbmux.list_devices", new=AsyncMock(return_value=[])), \
+             patch("app.device.get_mobdev2_lockdowns", no_devices):
+            second = await manager.list_devices(scan_wifi=True)
+        self.assertEqual(second[0]["connection"], "WiFi")
+        self.assertIs(manager.devices[usb.udid].lockdown, wifi)
+        usb.aclose.assert_awaited()
+        await manager.close_all()
+
+    async def test_unreachable_retained_wifi_is_not_promoted(self):
+        usb, wifi = Lockdown("USB"), Lockdown(failure=ConnectionError("unreachable"))
+        manager = DeviceManager()
+        manager.devices[usb.udid] = DeviceEntry(usb.udid, "USB", lockdown=usb)
+        manager._wifi_lockdowns[usb.udid] = wifi
+        with patch("app.device.usbmux.list_devices", new=AsyncMock(return_value=[])), \
+             patch("app.device.get_mobdev2_lockdowns", no_devices):
+            self.assertEqual(await manager.list_devices(scan_wifi=True), [])
+        wifi.aclose.assert_awaited()
+        await manager.close_all()
 
     async def test_missing_bonjour_does_not_close_healthy_session(self):
         client = Lockdown()
