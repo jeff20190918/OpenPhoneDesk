@@ -1,5 +1,16 @@
 // 繁體中文（台灣）：app.js 介面文字。
 Object.assign((I18N["zh-TW"] ||= {}), {
+  "Refresh to request current notes using a temporary backup.": "請按重新整理，透過暫存備份擷取目前的備忘錄。",
+  "Read current notes?": "讀取目前的備忘錄？",
+  "This uses the iPhone backup protocol. Temporary files are removed after reading. Other data may be transferred by iOS.": "此操作使用 iPhone 備份協定，讀取後會清除暫存。iOS 可能傳送其他資料。",
+  "Reading current iPhone notes": "正在讀取目前的 iPhone 備忘錄",
+  "Created": "建立日期",
+  "Modified": "修改日期",
+  "Locked": "已鎖定",
+  "Enable encrypted backups to back up call history.": "請先開啟加密備份，才能備份通話記錄。",
+  "Preparing backup. Keep the iPhone unlocked and connected.": "正在準備備份，請保持 iPhone 解鎖及連線。",
+  "Checking the completed backup…": "正在檢查備份結果…",
+  "No new progress for {seconds}s": "已 {seconds} 秒未收到新進度",
   "Version updates": "版本更新",
   "Check for updates": "檢查 APP 更新",
   "Open Releases download page": "開啟版本下載頁",
@@ -374,4 +385,19 @@ Object.assign((I18N["zh-TW"] ||= {}), {
   "Unable to download the iOS update. Please try again.": "無法下載 iOS 更新檔，請稍後再試。",
   "Unable to read this IPSW file. Check that it is a valid update file.": "無法讀取此 IPSW 韌體檔，請確認檔案完整且格式正確。",
   "Unable to start the iOS update. Check the connection and try again.": "無法開始更新 iOS，請確認 iPhone 連線後再試。",
+});
+Object.assign((I18N["zh-TW"] ||= {}), {
+  "Edit note": "編輯備忘錄",
+  "Body": "內文",
+  "Write note to iPhone?": "將備忘錄寫入 iPhone？",
+  "The selected note will be updated on the iPhone. Changes may also sync to its account.": "所選備忘錄將更新至 iPhone，變更也可能同步至其帳號。",
+  "Note updated and verified.": "備忘錄已更新並核對。"
+});
+
+Object.assign((I18N["zh-TW"] ||= {}), {
+  "Save edited copy": "儲存修改副本",
+  "The original backup will be kept. Restore the new copy separately.": "原備份會保留。新副本須另行手動還原。",
+  "Edited copy saved. Restore it from Backups when ready.": "已儲存修改副本。準備好後可至備份頁手動還原。",
+  "Body": "內容",
+  "End date": "結束日期"
 });

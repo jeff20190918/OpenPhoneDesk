@@ -41,3 +41,7 @@ powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
 程式在本機執行，不會將裝置資料、音樂、配對紀錄或備份上傳至本專案。只有使用相關功能時才會連線至對應的線上服務。第三方元件授權請見[第三方授權清單](THIRD-PARTY-NOTICES.md)。
 
 本專案採用 [GPL-3.0-or-later](LICENSE)，與 Apple Inc. 無隸屬或背書關係。
+
+### 備份資料檢視與編輯
+
+備份頁可檢視訊息、聯絡人、通話記錄、備忘錄、行事曆及 Safari 書籤。支援的未加密備份可修改聯絡人欄位及舊版純文字備忘錄，另存為分類備份。原備份會保留，還原需手動執行。新版備忘錄及加密備份暫不支援編輯。

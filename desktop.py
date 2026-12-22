@@ -10,11 +10,11 @@ import time
 from pathlib import Path
 
 import uvicorn
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QStandardPaths, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +26,18 @@ if FFMPEG_BINS:
 
 class LocalOnlyPage(QWebEnginePage):
     """Keep the app local; open deliberate external links in the default browser."""
+
+    def chooseFiles(self, mode, old_files, accepted_mime_types):
+        parent = QApplication.activeWindow()
+        # The music inputs specify accepted audio types. Unrestricted file uploads do not.
+        audio_filter = ("音樂檔 (*.mp3 *.m4a *.m4b *.aac *.flac *.wav *.aif *.aiff *.alac)"
+                        if accepted_mime_types else "所有檔案 (*)")
+        if mode == QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple:
+            return QFileDialog.getOpenFileNames(parent, "選取檔案", "", audio_filter)[0]
+        if mode == QWebEnginePage.FileSelectionMode.FileSelectOpen:
+            name = QFileDialog.getOpenFileName(parent, "選取檔案", "", audio_filter)[0]
+            return [name] if name else []
+        return super().chooseFiles(mode, old_files, accepted_mime_types)
 
     def acceptNavigationRequest(self, url: QUrl, navigation_type, is_main_frame: bool) -> bool:
         if url.host() in {"127.0.0.1", "localhost"}:
@@ -64,9 +76,22 @@ class MainWindow(QMainWindow):
             page = LocalOnlyPage(profile, self.view)
         else:
             page = LocalOnlyPage(self.view)
+        page.profile().downloadRequested.connect(self._save_download)
         self.view.setPage(page)
         self.view.load(QUrl(url))
         self.setCentralWidget(self.view)
+
+    def _save_download(self, download) -> None:
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        name = Path(download.suggestedFileName()).name or "download"
+        target, _ = QFileDialog.getSaveFileName(self, "儲存下載的檔案", str(Path(folder or Path.home()) / name))
+        if not target:
+            download.cancel()
+            return
+        path = Path(target)
+        download.setDownloadDirectory(str(path.parent))
+        download.setDownloadFileName(path.name)
+        download.accept()
 
     def closeEvent(self, event) -> None:
         self.server.should_exit = True
@@ -119,7 +144,10 @@ def main() -> int:
     if startup_check:
         window.view.loadFinished.connect(lambda ok: QTimer.singleShot(1200, app.quit) if ok else app.exit(2))
         QTimer.singleShot(15000, lambda: app.exit(3))
-    window.show()
+    if startup_check:
+        window.show()
+    else:
+        window.showMaximized()
     result = app.exec()
     server.should_exit = True
     server_thread.join(timeout=5)

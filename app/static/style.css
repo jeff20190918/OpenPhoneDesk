@@ -462,3 +462,29 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; ma
 @media (max-width: 720px) {
   .sidebar { width: 100%; }
 }
+
+.data-viewer { width: min(900px, 94vw); max-width: 94vw; }
+.dv-controls { display: flex; gap: 8px; margin: 10px 0; align-items: center; }
+.dv-controls select { min-width: 0; max-width: 50%; }
+.dv-content { display: grid; grid-template-columns: minmax(160px, 35%) 1fr; gap: 12px; height: min(55vh, 520px); }
+#dv-list, #dv-detail { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+#dv-detail { margin: 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.dv-item { display: block; width: 100%; text-align: left; padding: 9px; color: inherit; background: transparent; border: 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; cursor: pointer; }
+.dv-item:hover { background: var(--sel); }
+#dv-editor:not([hidden]) { display: grid; gap: 8px; margin-top: 12px; }
+#dv-editor label { display: grid; gap: 4px; }
+#dv-editor textarea { min-height: 90px; }
+.live-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+#live-list, #live-detail { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+#live-detail { margin: 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.live-content { height: min(65vh, 720px); grid-template-columns: minmax(190px, 34%) 1fr; }
+#live-detail { white-space: normal; padding: 18px; }
+.live-record-title { margin: 0 0 4px; font-size: 1rem; font-weight: 650; }
+.live-subtitle { display: block; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.live-selected { background: var(--sel); }
+.live-detail-grid { display: grid; grid-template-columns: minmax(95px, 26%) 1fr; gap: 0 12px; margin: 12px 0; }
+.live-detail-grid dt, .live-detail-grid dd { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
+.live-detail-grid dt { color: var(--muted); }
+.live-edit-form { display: grid; gap: 10px; }
+.live-edit-form label { display: grid; gap: 4px; color: var(--muted); }
+.live-edit-actions { display: flex; gap: 8px; }

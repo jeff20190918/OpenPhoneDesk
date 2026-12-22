@@ -297,6 +297,7 @@ function showView(view = state.view) {
   if (view === "apps") openApps();
   if (view === "files") openFiles();
   if (view === "backups") openBackups();
+  if (view === "live-data") openLiveData();
   if (view === "screen") openScreen(); else stopScreen();
   if (view === "update") openUpdate();
 }
@@ -1905,6 +1906,7 @@ async function pollJobs() {
     } catch {}
   }
   renderTray();
+  if (state.view === "backups") renderBackupStatus();
   if (state.view === "update") renderFwProgress();
 }
 setInterval(pollJobs, 800);
@@ -2048,11 +2050,27 @@ async function openBackups() {
   if (state.udid !== udid) return;
   $("#bk-status").textContent = "";
   renderBackups();
-  try { state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/info`); } catch {}
+  delete state.backupInfo[udid];
+  try { state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/info`); }
+  catch (e) { if (state.udid === udid && state.view === "backups") toast(e.message); }
   if (state.udid === udid && state.view === "backups") renderBackups();
 }
 
+function renderBackupStatus() {
+  const box = $("#bk-progress");
+  const jobs = [...state.jobs.values()].filter((j) => j.kind === "backup" && j.udid === state.udid);
+  const job = jobs.at(-1);
+  box.hidden = !job;
+  if (!job) return;
+  $("#bk-progress-text").textContent = job.title + " · " + backupJobText(job);
+  const bar = $("#bk-progress-bar");
+  bar.hidden = job.status !== "running";
+  if ((job.phase === "backup" && job.percent > 0) || job.phase === "restore") bar.value = job.percent || 0;
+  else bar.removeAttribute("value");
+}
+
 function renderBackups() {
+  renderBackupStatus();
   const b = state.backups;
   if (!b) return;
   $("#bk-where").textContent = t("Saved in {path}", { path: b.root })
@@ -2082,9 +2100,11 @@ function renderBackups() {
     row.querySelector(".bk-name").textContent = t(name);
     const snap = latestSnapshot((s) => s.kind === key);
     row.querySelector(".small").textContent = snap ? t("Backed up {date}", { date: fmtDate(snap.date) })
-      : key === "call_history" && !info?.will_encrypt ? t("Only in encrypted backups") : t("Not backed up yet");
+      : key === "call_history" && info && !info.will_encrypt ? t("Enable encrypted backups to back up call history.") : t("Not backed up yet");
     const go = document.createElement("button");
-    go.className = "btn small"; go.textContent = t("Back up"); go.disabled = busy;
+    go.className = "btn small"; go.textContent = t("Back up");
+    go.disabled = busy || (key === "call_history" && !info?.will_encrypt);
+    if (key === "call_history" && !info?.will_encrypt) go.title = t("Enable encrypted backups to back up call history.");
     go.onclick = () => startBackup([key]);
     row.appendChild(go);
     if (snap) {
@@ -2159,9 +2179,11 @@ const askBackupPassword = () => askPassword(t("Backup password"),
   t("This iPhone encrypts its backups. Enter the backup password (the one chosen when encryption was turned on, " +
     "not the iPhone's passcode)."));
 
-async function startBackup(items) {
-  const udid = state.udid;
-  if (!state.backupInfo[udid]) { try { state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/info`); } catch {} }
+async function startBackup(items, udid = state.udid) {
+  if (items.length) {
+    try { state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/info`); }
+    catch (e) { toast(e.message); return; }
+  }
   // partial backups read the (encrypted) backup's file list, which needs the password
   let password = "";
   if (items.length && state.backupInfo[udid]?.will_encrypt) {
@@ -2215,11 +2237,17 @@ function backupJobText(job) {
   const pct = `${Math.floor(job.percent || 0)}%`;
   if (job.status === "running") {
     const phase = {
-      start: t("Connecting…"), backup: t("Backing up the iPhone · {pct}", { pct }),
+      start: t("Connecting…"), verify: t("Verifying…"),
+      preparing: t("Preparing backup. Keep the iPhone unlocked and connected."),
+      validating: t("Checking the completed backup…"),
+      backup: t("Backing up the iPhone · {pct}", { pct }),
       snapshot: t("Saving the selected data…"), merge: t("Preparing the restore…"),
       restore: t("Restoring · {pct} · don't disconnect the iPhone", { pct }),
     }[job.phase] || "";
-    return phase + (job.hint ? "\n" + job.hint : "");
+    const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - (job.last_progress || job.started)));
+    const waiting = elapsed >= 15 && ["preparing", "backup", "validating"].includes(job.phase)
+      ? " · " + t("No new progress for {seconds}s", { seconds: elapsed }) : "";
+    return (job.step || phase) + waiting + (job.hint ? "\n" + job.hint : "");
   }
   if (job.status === "done") return job.action === "restore" ? t("Done. The iPhone is restarting to finish.") : t("Backup complete.");
   if (job.status === "cancelled") return t("Cancelled");
@@ -2256,12 +2284,200 @@ $("#bk-encrypt").onchange = async (e) => {
     : await askPassword(t("Turn off encryption"), t("Enter the current backup password. The iPhone may ask for its passcode."),
         t("Turn off"));
   if (pw === null) return;
+  const udid = state.udid;
   e.target.disabled = true;
+  let configured = false;
   try {
-    state.backupInfo[state.udid] = await api(`/api/devices/${state.udid}/backup/encryption`, { json: { enable, password: pw } });
+    state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/encryption`, { json: { enable, password: pw } });
+    configured = true;
     toast(enable ? t("Backup encryption turned on.") : t("Backup encryption turned off."), false);
-  } catch (err) { toast(err.message); }
+  } catch (err) {
+    toast(err.message);
+    try { state.backupInfo[udid] = await api(`/api/devices/${udid}/backup/info`); } catch { delete state.backupInfo[udid]; }
+  }
   renderBackups();
+  if (configured && enable) await startBackup([], udid);
+};
+
+/* ---------------- local backup data viewer ---------------- */
+
+const DV_KINDS = [["messages", "Messages"], ["contacts", "Contacts"], ["calls", "Call history"],
+  ["notes", "Notes"], ["calendar", "Calendar"], ["safari", "Safari bookmarks"]];
+let dvRecords = [], dvRequest = 0, dvEncrypted = false;
+
+function dvCloseEditor() {
+  const form = $("#dv-editor");
+  form.hidden = true;
+  form.replaceChildren();
+}
+
+function dvEdit(r) {
+  const form = $("#dv-editor");
+  dvCloseEditor();
+  const fields = r.editable === "contact"
+    ? [["first", "First name", r.first], ["middle", "Middle name", r.middle],
+       ["last", "Last name", r.last], ["company", "Company", r.company]]
+    : [["title", "Title", r.title], ["body", "Body", r.body]];
+  if (r.editable === "contact")
+    for (const m of r.methods || []) fields.push(["method:" + m.id, m.kind === "phone" ? "Phone" : "Email", m.value]);
+  const inputs = {};
+  for (const [key, label, value] of fields) {
+    const row = document.createElement("label");
+    row.textContent = t(label);
+    const input = document.createElement(key === "body" ? "textarea" : "input");
+    input.value = value || "";
+    inputs[key] = input;
+    row.appendChild(input);
+    form.appendChild(row);
+  }
+  const save = document.createElement("button");
+  save.className = "btn primary"; save.textContent = t("Save edited copy");
+  const cancel = document.createElement("button");
+  cancel.type = "button"; cancel.className = "btn ghost"; cancel.textContent = t("Cancel");
+  cancel.onclick = dvCloseEditor;
+  form.append(save, cancel);
+  const source = $("#dv-source").value, kind = $("#dv-kind").value;
+  const original = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value]));
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const edits = Object.fromEntries(Object.entries(inputs).filter(([k, v]) => v.value !== original[k])
+      .map(([k, v]) => [k, v.value]));
+    if (!Object.keys(edits).length) { dvCloseEditor(); return; }
+    if (!await ask(t("Save edited copy"), t("The original backup will be kept. Restore the new copy separately."), t("Continue"))) return;
+    save.disabled = true;
+    try {
+      const result = await api("/api/backups/edit-copy", { json: { source, kind, record_id: r.id, edits, confirmed: true } });
+      await loadBackups(true);
+      dvSources();
+      $("#dv-source").value = "snapshot:" + result.id;
+      $("#dv-status").textContent = t("Edited copy saved. Restore it from Backups when ready.");
+    } catch (err) { $("#dv-status").textContent = err.message; }
+    finally { save.disabled = false; }
+  };
+  form.hidden = false;
+}
+
+function dvSources() {
+  dvCloseEditor();
+  const kind = $("#dv-kind").value, select = $("#dv-source");
+  select.replaceChildren();
+  for (const f of state.backups?.full || []) {
+    if (f.complete) select.add(new Option(`${f.name || f.udid} · ${fmtDate(f.date)}`, "full:" + f.udid));
+  }
+  for (const s of state.backups?.snapshots || []) {
+    if (s.kind === (kind === "calls" ? "call_history" : kind))
+      select.add(new Option(`${t("Selected backup")} · ${fmtDate(s.date)}`, "snapshot:" + s.id));
+  }
+  $("#dv-load").disabled = !select.options.length;
+  dvRecords = [];
+  dvRequest++;
+  $("#dv-status").textContent = select.options.length ? "" : t("No backups yet.");
+  dvRender();
+}
+
+function dvRender() {
+  dvCloseEditor();
+  const list = $("#dv-list"), detail = $("#dv-detail");
+  list.replaceChildren();
+  detail.textContent = "";
+  const query = $("#dv-search").value.trim().toLocaleLowerCase();
+  const sort = $("#dv-sort").value;
+  const records = dvRecords.filter(r => JSON.stringify(r).toLocaleLowerCase().includes(query));
+  records.sort((a, b) => sort === "date" ? (b.date || 0) - (a.date || 0)
+    : String(a.title || "").localeCompare(String(b.title || "")));
+  for (const r of records) {
+    const button = document.createElement("button");
+    button.className = "dv-item";
+    button.textContent = [r.title || t("Untitled"), r.date ? fmtDate(r.date) : ""].filter(Boolean).join(" · ");
+    button.onclick = () => {
+      dvCloseEditor();
+      const lines = [r.title || t("Untitled")];
+      if (r.number) lines.push(r.number);
+      if (r.duration != null) lines.push(t("Duration") + ": " + Math.round(r.duration) + " s");
+      if (r.originated != null) lines.push(t("Direction") + ": " + t(r.originated ? "Outgoing" : "Incoming"));
+      if (r.service) lines.push(t("Service") + ": " + r.service);
+      if (r.answered != null) lines.push(t("Answered") + ": " + t(r.answered ? "Yes" : "No"));
+      if (r.company) lines.push(r.company);
+      if (r.phones?.length) lines.push(t("Phone") + ": " + r.phones.join(", "));
+      if (r.emails?.length) lines.push(t("Email") + ": " + r.emails.join(", "));
+      if (r.created) lines.push(t("Created") + ": " + fmtDate(r.created));
+      if (r.date) lines.push(t("Date") + ": " + fmtDate(r.date));
+      if (r.locked) lines.push(t("Locked note"));
+      if (r.body) lines.push("", r.body);
+      if (r.url) lines.push(r.url);
+      if (r.end) lines.push(t("End date") + ": " + fmtDate(r.end));
+      detail.textContent = lines.join("\n");
+      if (r.editable && !dvEncrypted) {
+        const edit = document.createElement("button");
+        edit.type = "button"; edit.className = "btn"; edit.textContent = t("Edit");
+        edit.onclick = () => dvEdit(r);
+        detail.append(document.createElement("br"), edit);
+      }
+    };
+    list.appendChild(button);
+  }
+}
+
+$("#bk-view-data").onclick = async () => {
+  await loadBackups(true);
+  $("#dv-title").textContent = t("Data viewer");
+  const kinds = $("#dv-kind"), sort = $("#dv-sort");
+  kinds.replaceChildren(...DV_KINDS.map(([id, label]) => new Option(t(label), id)));
+  sort.replaceChildren(new Option(t("Name"), "name"), new Option(t("Date"), "date"));
+  $("#dv-search").value = "";
+  dvSources();
+  $("#dlg-data-viewer").showModal();
+};
+$("#dv-kind").onchange = dvSources;
+$("#dv-source").onchange = () => {
+  dvRequest++;
+  dvRecords = [];
+  $("#dv-status").textContent = "";
+  dvRender();
+};
+$("#dv-search").oninput = dvRender;
+$("#dv-sort").onchange = dvRender;
+$("#dv-close").onclick = () => $("#dlg-data-viewer").close();
+$("#dv-backup").onclick = () => {
+  const kind = $("#dv-kind").value;
+  $("#dlg-data-viewer").close();
+  startBackup([kind === "calls" ? "call_history" : kind]);
+};
+$("#dlg-data-viewer").onclose = () => {
+  dvCloseEditor();
+  dvRequest++;
+  dvRecords = [];
+  $("#dv-list").replaceChildren();
+  $("#dv-detail").textContent = "";
+};
+$("#dv-load").onclick = async () => {
+  const source = $("#dv-source").value, kind = $("#dv-kind").value;
+  if (!source) return;
+  const info = source.startsWith("full:")
+    ? state.backups.full.find(f => f.udid === source.slice(5))
+    : state.backups.snapshots.find(s => s.id === source.slice(9));
+  dvEncrypted = !!info?.encrypted;
+  let password = "";
+  if (info?.encrypted) {
+    password = await askBackupPassword();
+    if (password === null) return;
+  }
+  const request = ++dvRequest;
+  $("#dv-status").textContent = t("Reading backup…");
+  try {
+    const result = await api("/api/backups/view-data", { json: { source, kind, password } });
+    if (request !== dvRequest) return;
+    dvRecords = result.records;
+    $("#dv-status").textContent = result.missing ? t("This data is not present in the backup.")
+      : t("{n} records", { n: dvRecords.length });
+    dvRender();
+  } catch (e) {
+    if (request === dvRequest) {
+      dvRecords = [];
+      dvRender();
+      $("#dv-status").textContent = e.message;
+    }
+  }
 };
 
 /* ---------------- files ---------------- */
@@ -2494,25 +2710,50 @@ $("#fs-delete").onclick = async () => {
   renderFiles();
 };
 $("#fs-mkdir").onclick = async () => {
-  const name = prompt(t("New folder name:"));
-  if (!name || /[\\/]/.test(name)) return;
+  const dlg = $("#dlg-folder"), input = $("#folder-name");
+  input.value = "";
+  input.setCustomValidity("");
+  input.oninput = () => input.setCustomValidity("");
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); if (input.reportValidity()) dlg.close("ok"); }
+  };
+  dlg.returnValue = "";
+  dlg.showModal();
+  input.focus();
+  const confirmed = await new Promise((resolve) => { dlg.onclose = () => resolve(dlg.returnValue === "ok"); });
+  if (!confirmed) return;
+  const name = input.value.trim();
+  if (!name || name === "." || name === ".." || /[\\/]/.test(name)) {
+    toast(t("Invalid folder name."));
+    return;
+  }
   try {
     await api(`/api/devices/${state.udid}/fs/mkdir`, { json: { root: state.fsRoot, path: `${state.fsPath.replace(/\/$/, "")}/${name}` } });
-    loadFiles();
+    await loadFiles();
   } catch (e) { toast(e.message); }
 };
 $("#fs-upload").onchange = async (e) => {
-  const list = [...e.target.files];
-  e.target.value = "";
-  const folder = state.fsPath;
-  for (const [i, f] of list.entries()) {
-    toast(t("Uploading {i}/{n}: {name} ({size})…", { i: i + 1, n: list.length, name: f.name, size: fmtBytes(f.size) }), false);
-    try {
-      await api(`/api/devices/${state.udid}/fs/upload?root=${enc(state.fsRoot)}&path=${enc(folder)}&name=${enc(f.name)}`,
-        { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
-    } catch (err) { toast(`${f.name}: ${err.message}`); }
-  }
-  if (list.length) { toast(t("{n} file(s) uploaded.", { n: list.length }), false); loadFiles(); }
+  const input = e.target;
+  const list = [...input.files];
+  input.value = "";
+  if (!list.length) return;
+  const folder = state.fsPath, root = state.fsRoot, udid = state.udid;
+  let uploaded = 0;
+  const errors = [];
+  input.disabled = true;
+  try {
+    for (const [i, f] of list.entries()) {
+      toast(t("Uploading {i}/{n}: {name} ({size})\u2026", { i: i + 1, n: list.length, name: f.name, size: fmtBytes(f.size) }), false);
+      try {
+        await api(`/api/devices/${udid}/fs/upload?root=${enc(root)}&path=${enc(folder)}&name=${enc(f.name)}`,
+          { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+        uploaded++;
+      } catch (err) { errors.push(`${f.name}: ${err.message}`); }
+    }
+    if (errors.length) toast([uploaded ? t("{n} file(s) uploaded.", { n: uploaded }) : "", ...errors].filter(Boolean).join("\n"));
+    else toast(t("{n} file(s) uploaded.", { n: uploaded }), false);
+    if (state.udid === udid && state.fsRoot === root && state.fsPath === folder) await loadFiles();
+  } finally { input.disabled = false; }
 };
 
 /* ---------------- screen (live mirroring: video + touch + keyboard) ---------------- */

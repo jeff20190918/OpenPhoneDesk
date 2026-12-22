@@ -27,6 +27,7 @@ fn matching(phone: &[OnPhone]) -> impl Fn(u64, &str, &TransferredSource) -> bool
 fn prior(bindings: Vec<PriorBinding>) -> Prior {
     Prior {
         bindings,
+        unreadable_bindings: Vec::new(),
         reserved: BTreeSet::new(),
         unfinished: Vec::new(),
         unreadable: Vec::new(),

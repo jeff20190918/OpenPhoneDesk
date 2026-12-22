@@ -24,6 +24,8 @@ from .battery import read_battery
 from .firmware import FirmwareManager, download_directory, inspect_ipsw, signed_firmwares
 from .albums import AlbumLibrary
 from .backups import BackupError, Backups
+from .data_viewer import load_view
+from .live_data import LiveData
 from .files import FileBrowser
 from .icloud import ICloudAccounts, ICloudError
 from .photos import PhotoLibrary, _to_jpeg as to_jpeg
@@ -42,6 +44,7 @@ from . import i18n, preflight, ptp, system, video, watchdog
 from .i18n import _
 
 devices = DeviceManager()
+live_data = LiveData(devices)
 photos = PhotoLibrary(devices)
 albums = AlbumLibrary(devices)
 files = FileBrowser(devices)
@@ -940,7 +943,15 @@ class MkdirBody(BaseModel):
 
 @app.post("/api/devices/{udid}/fs/mkdir")
 async def fs_mkdir(udid: str, body: MkdirBody):
-    await files.mkdir(udid, body.root, body.path)
+    try:
+        await files.mkdir(udid, body.root, body.path)
+    except (PermissionError, FileExistsError):
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("folder creation failed")
+        raise HTTPException(502, _("Could not create the folder: {error}", error=str(e)))
     return {"ok": True}
 
 
@@ -1141,6 +1152,37 @@ async def update_cancel():
 
 # ---------------- backups ----------------
 
+@app.post("/api/devices/{udid}/live-data/{kind}")
+async def read_live_data(udid: str, kind: str):
+    reason = _update_running()
+    job = backups.listing_job()
+    if reason or (job and job["status"] == "running"):
+        raise BackupError(reason or _("Wait for the backup or restore in progress to finish."))
+    return await live_data.read(udid, kind)
+
+
+class ContactUpdateBody(BaseModel):
+    record_id: str
+    revision: str
+    edits: dict[str, str]
+    confirmed: bool = False
+
+
+@app.post("/api/devices/{udid}/live-contacts/update")
+async def update_live_contact(udid: str, body: ContactUpdateBody):
+    if not body.confirmed:
+        raise BackupError(_("Confirmation required"))
+    reason = _update_running()
+    job = backups.listing_job()
+    if reason or (job and job["status"] == "running"):
+        raise BackupError(reason or _("Wait for the backup or restore in progress to finish."))
+    return await live_data.update_contact(udid, body.record_id, body.revision, body.edits)
+
+
+@app.post("/api/devices/{udid}/live-notes/update")
+async def update_live_note(udid: str, body: ContactUpdateBody):
+    raise BackupError(_("This category has no supported live device interface."))
+
 
 @app.exception_handler(BackupError)
 async def _backup_error(_req, exc):
@@ -1150,6 +1192,49 @@ async def _backup_error(_req, exc):
 @app.get("/api/backups")
 async def backup_list():
     return await asyncio.to_thread(backups.listing)
+
+
+class DataViewBody(BaseModel):
+    source: str
+    kind: str
+    password: str = ""
+
+
+@app.post("/api/backups/view-data")
+async def backup_view_data(body: DataViewBody):
+    try:
+        return await asyncio.to_thread(load_view, backups, body.source, body.kind, body.password)
+    except BackupError:
+        raise
+    except Exception as exc:
+        log.warning("backup data preview failed: %s", type(exc).__name__)
+        raise BackupError(_("Unable to read this backup database. Check the password and backup integrity.")) from exc
+
+
+class BackupEditBody(BaseModel):
+    source: str
+    kind: str
+    record_id: int
+    edits: dict[str, str]
+    confirmed: bool = False
+
+
+@app.post("/api/backups/edit-copy")
+async def backup_edit_copy(body: BackupEditBody):
+    if not body.confirmed:
+        raise BackupError(_("Confirmation required"))
+    if backups.listing_job() and backups.listing_job()["status"] == "running":
+        raise BackupError(_("Wait for the backup or restore in progress to finish."))
+    from .backup_editor import save_edited_copy
+    try:
+        snapshot = await asyncio.to_thread(save_edited_copy, backups, body.source, body.kind,
+                                           body.record_id, body.edits)
+        return {"id": snapshot}
+    except BackupError:
+        raise
+    except Exception as exc:
+        log.warning("backup copy edit failed: %s", type(exc).__name__)
+        raise BackupError(_("Unable to validate the edited database.")) from exc
 
 
 @app.get("/api/devices/{udid}/backup/info")
@@ -1165,6 +1250,12 @@ class BackupBody(BaseModel):
 @app.post("/api/devices/{udid}/backup")
 async def backup_start(udid: str, body: BackupBody):
     await devices.get(udid)
+    if body.items:
+        info = await backups.device_info(udid)
+        if "call_history" in body.items and not info["will_encrypt"]:
+            raise BackupError(_("Enable encrypted backups to back up call history."))
+        if info["will_encrypt"] and not body.password:
+            raise BackupError(_("This backup is encrypted: enter its password."))
     return backups.start_backup(udid, body.items, body.password)
 
 

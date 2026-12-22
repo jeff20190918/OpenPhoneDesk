@@ -297,7 +297,13 @@ class FileBrowser:
     async def mkdir(self, udid: str, root: str, path: str) -> None:
         afc = await self._open(udid, root)
         try:
-            await afc.makedirs(path)
+            parent, name = posixpath.split(path)
+            if not path.startswith("/") or not name or name in (".", "..") or ".." in path.split("/"):
+                raise ValueError(_("invalid folder name"))
+            target = posixpath.join(self._home(udid, root, parent or "/"), name)
+            if await afc.exists(target):
+                raise FileExistsError(_("A file named {name} already exists in this folder", name=name))
+            await afc.makedirs(target)
         finally:
             await _close(afc)
 

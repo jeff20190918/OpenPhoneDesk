@@ -19,7 +19,7 @@ ROOT_FILES = {
 SOURCE_DIRS = {"app", "checks", "docs", "installer", "native-music", "scripts", ".github"}
 TEXT_SUFFIXES = {
     ".py", ".rs", ".md", ".txt", ".toml", ".lock", ".json", ".plist",
-    ".js", ".css", ".html", ".svg", ".ps1", ".bat", ".sh", ".iss",
+    ".js", ".cjs", ".css", ".html", ".svg", ".ps1", ".bat", ".sh", ".iss",
     ".yml", ".yaml", ".sql", ".c", ".h", ".desktop",
 }
 FIXTURE_HASHES = {

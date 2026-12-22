@@ -23,7 +23,7 @@ import shutil
 import sqlite3
 import time
 import uuid
-from contextlib import closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -189,12 +189,96 @@ class _Mobilebackup2(Mobilebackup2Service):
     """Reports the iPhone's own prompts (passcode, cancel) to the job."""
 
     on_event: Callable[[str], None] = staticmethod(lambda _name: None)
+    backup_job: Optional[dict[str, Any]] = None
+    setup_deadline = None
+
+    async def _prepare_step(self, name: str, operation, timeout: int):
+        """Bound setup only. A running file transfer has no total time limit."""
+        if self.backup_job is None:
+            return await operation
+        job = self.backup_job
+        job["step"] = _(name)
+        job["last_progress"] = time.time()
+        started = time.monotonic()
+        log.info("backup setup: %s started", name)
+        try:
+            async with asyncio.timeout(timeout):
+                return await operation
+        except TimeoutError as exc:
+            log.warning("backup setup: %s timed out", name)
+            raise BackupError(_("Backup timed out at {step}. Unlock the iPhone, keep USB connected and try again.",
+                                step=_(name))) from exc
+        finally:
+            log.info("backup setup: %s ended after %.1fs", name, time.monotonic() - started)
+
+    @asynccontextmanager
+    async def device_link(self, *args, **kwargs):
+        if self.backup_job is None:
+            async with super().device_link(*args, **kwargs) as link:
+                yield link
+            return
+        async with AsyncExitStack() as stack:
+            link = await self._prepare_step("Connecting to the backup service…",
+                                            stack.enter_async_context(super().device_link(*args, **kwargs)), 60)
+            yield _BackupLink(link, self)
+
+    @asynccontextmanager
+    async def _backup_lock(self, afc, notification_proxy):
+        if self.backup_job is None:
+            async with super()._backup_lock(afc, notification_proxy):
+                yield
+            return
+        async with AsyncExitStack() as stack:
+            await self._prepare_step("Acquiring the iPhone backup lock…",
+                                     stack.enter_async_context(super()._backup_lock(afc, notification_proxy)), 30)
+            yield
+
+    async def _observe_backup_notifications(self, notification_proxy):
+        return await self._prepare_step("Registering backup notifications…",
+                                        super()._observe_backup_notifications(notification_proxy), 30)
+
+    async def init_mobile_backup_factory_info(self, afc):
+        return await self._prepare_step("Reading iPhone backup information…",
+                                        super().init_mobile_backup_factory_info(afc), 180)
 
     def _log_backup_notification(self, event: dict[str, Any]) -> None:
         name = event.get("Name")
         if name in (NP_LOCAL_AUTH_PRESENTED, NP_LOCAL_AUTH_DISMISSED, NP_SYNC_CANCEL_REQUEST):
             self.on_event(name)
         super()._log_backup_notification(event)
+
+
+class _BackupLink:
+    """Observe the first device response without limiting the subsequent transfer."""
+
+    def __init__(self, link, service: _Mobilebackup2):
+        self.link, self.service = link, service
+
+    def __getattr__(self, name):
+        return getattr(self.link, name)
+
+    async def dl_loop(self, *args, **kwargs):
+        receive = self.link.receive_message
+
+        async def first_response():
+            message = await self.service._prepare_step("Waiting for the iPhone to start backup…", receive(), 180)
+            command = message[0] if message else ""
+            log.info("backup device message: %s", command)
+            if command not in ("DLMessageUploadFiles", "DLMessageProcessMessage"):
+                return message
+            self.link.receive_message = receive
+            if self.service.setup_deadline is not None:
+                self.service.setup_deadline.reschedule(None)
+            job = self.service.backup_job
+            job["phase"], job["step"] = "backup", None
+            job["last_progress"] = time.time()
+            return message
+
+        self.link.receive_message = first_response
+        try:
+            return await self.link.dl_loop(*args, **kwargs)
+        finally:
+            self.link.receive_message = receive
 
 
 class Backups:
@@ -301,15 +385,25 @@ class Backups:
     async def device_info(self, udid: str) -> dict[str, Any]:
         entry = await self.devices.get(udid)
         try:
-            will_encrypt = bool(await entry.lockdown.get_value("com.apple.mobile.backup", "WillEncrypt"))
-        except Exception:
-            will_encrypt = False
+            value = await entry.lockdown.get_value("com.apple.mobile.backup", "WillEncrypt")
+            if value is None:
+                raise ValueError("No encryption status returned")
+            will_encrypt = bool(value)
+        except Exception as e:
+            raise BackupError(_("Unable to read backup encryption status: {error}", error=str(e))) from e
         return {"will_encrypt": will_encrypt}
 
     def delete(self, path: str) -> None:
         p = Path(path).resolve()
         root = self.root.resolve()
-        if root not in p.parents:
+        full = p.parent == root and (p / "Manifest.db").is_file() and bool(_plist(p / "Info.plist"))
+        snapshot = False
+        if p.parent == root / "Snapshots":
+            try:
+                snapshot = json.loads((p / "snapshot.json").read_text("utf-8")).get("id") == p.name
+            except (OSError, ValueError, AttributeError):
+                pass
+        if not (full or snapshot):
             raise BackupError(_("Not a backup of this app."))
         if self._active and self._active["status"] == "running":
             raise BackupError(_("Wait for the backup or restore in progress to finish."))
@@ -379,6 +473,7 @@ class Backups:
         job["phase"], job["percent"] = phase, 0.0
 
         def cb(value: Any) -> None:
+            job["last_progress"] = time.time()
             try:
                 job["percent"] = max(0.0, min(100.0, float(value)))
             except (TypeError, ValueError):
@@ -400,10 +495,34 @@ class Backups:
                                     "has {free} free. Choose another backup folder.",
                                     path=root, used=_gb(used), free=_gb(free)))
         self._mark(device_dir, False)
-        async with self._service(entry.lockdown, job) as svc:
-            await svc.backup(full=False, backup_directory=root, progress_callback=self._progress(job, "backup"))
+        job["phase"], job["percent"] = "preparing", 0.0
+        job["last_progress"] = time.time()
+        progress = self._progress(job, "backup")
+        job["phase"] = "preparing"
+        def on_progress(value: Any) -> None:
+            if value is not None:
+                job["phase"] = "backup"
+                progress(value)
+        try:
+            async with asyncio.timeout(360) as deadline:
+                async with AsyncExitStack() as stack:
+                    service = self._service(entry.lockdown, job)
+                    service.backup_job = job
+                    service.setup_deadline = deadline
+                    svc = await service._prepare_step("Connecting to the backup service…",
+                                                      stack.enter_async_context(service), 60)
+                    await svc.backup(full=False, backup_directory=root, progress_callback=on_progress)
+        except TimeoutError as exc:
+            raise BackupError(_("Backup timed out at {step}. Unlock the iPhone, keep USB connected and try again.",
+                                step=job.get("step") or _("Preparing backup"))) from exc
+        job["phase"], job["percent"], job["step"] = "validating", 0.0, None
+        job["last_progress"] = time.time()
         if job.get("cancelled_on_device"):
             raise BackupError(_("The backup was cancelled on the iPhone."))
+        if (not all((device_dir / name).is_file() for name in (*METADATA, "Manifest.db"))
+                or not (device_dir / "Manifest.db").stat().st_size
+                or _plist(device_dir / "Status.plist").get("SnapshotState") != "finished"):
+            raise BackupError(_("The backup did not finish."))
         self._mark(device_dir, True)
         self._sizes.pop(str(device_dir), None)
         return device_dir
@@ -430,7 +549,8 @@ class Backups:
 
     async def _backup(self, job: dict[str, Any], udid: str, items: list[str], password: str) -> None:
         if items and password:
-            self._check_password(udid, password)  # fail now rather than after a long backup
+            job["phase"], job["percent"] = "verify", 0.0
+            await asyncio.to_thread(self._check_password, udid, password)
         groups: dict[str, tuple[str, list[str]]] = {}
         apps = [i[4:] for i in items if i.startswith("app:")]
         if apps:
@@ -495,7 +615,9 @@ class Backups:
             files = 0
             for file_id, _domain, _path, flags in keep:
                 src = device_dir / file_id[:2] / file_id
-                if flags == 1 and src.exists():
+                if flags == 1:
+                    if not src.is_file():
+                        raise BackupError(_("Backup file is missing: {name}", name=file_id))
                     dst = out / file_id[:2] / file_id
                     dst.parent.mkdir(exist_ok=True)
                     shutil.copy2(src, dst)  # a copy: the next incremental backup rewrites files in place
@@ -515,6 +637,8 @@ class Backups:
 
     def start_restore_full(self, udid: str, source: str, password: str = "") -> dict[str, Any]:
         """Restore a full backup (of this or another iPhone) onto the device."""
+        if not source or source in (".", "..") or any(c in source for c in "/\\:"):
+            raise BackupError(_("Backup not found."))
         device_dir = self.root / source
         info = self._full_info(device_dir) if device_dir.is_dir() else None
         if not info:
@@ -532,6 +656,8 @@ class Backups:
         return self._run(job, run())
 
     def start_restore_snapshot(self, udid: str, snap_id: str, password: str = "") -> dict[str, Any]:
+        if not snap_id or snap_id in (".", "..") or any(c in snap_id for c in "/\\:"):
+            raise BackupError(_("Backup not found."))
         snap_dir = self.root / "Snapshots" / snap_id
         try:
             meta = json.loads((snap_dir / "snapshot.json").read_text("utf-8"))
@@ -547,6 +673,15 @@ class Backups:
                                 password: str) -> None:
         if meta.get("encrypted") and not password:
             raise BackupError(_("This backup is encrypted: enter its password."))
+        entry = await self.devices.get(udid)
+        if entry.connection != "USB":
+            raise BackupError(_("To restore, connect the iPhone with the USB cable."))
+        # Validate the snapshot password before taking a new device backup.
+        if meta.get("encrypted"):
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=self.root) as work:
+                manifest = Manifest(snap_dir / udid, Path(work), password)
+                manifest.close()
         # 1. the iPhone as it is now
         device_dir = await self._full_backup(job, udid)
         # 2. merged copy: everything from now, with the partial backup's files in place of the current ones
@@ -605,8 +740,9 @@ class Backups:
         from_snap = {r[0] for r in incoming}
         for (file_id,) in kept:
             src = (snap if file_id in from_snap else current) / file_id[:2] / file_id
-            if src.exists():
-                _link_or_copy(src, out / file_id[:2] / file_id)
+            if not src.is_file():
+                raise BackupError(_("Backup file is missing: {name}", name=file_id))
+            _link_or_copy(src, out / file_id[:2] / file_id)
 
     async def _restore(self, job: dict[str, Any], udid: str, backup_root: Path, source: str, password: str,
                        remove: bool) -> None:
@@ -623,14 +759,27 @@ class Backups:
     # ---------- encryption ----------
 
     async def set_encryption(self, udid: str, enable: bool, password: str, old_password: str = "") -> None:
+        if self._active and self._active["status"] == "running":
+            raise BackupError(_("Wait for the backup or restore in progress to finish."))
+        reason = self.busy()
+        if reason:
+            raise BackupError(reason)
+        current = await self.device_info(udid)
+        if current["will_encrypt"] == enable and not (enable and old_password):
+            raise BackupError(_("Backup encryption status has changed. Refresh and try again."))
         entry = await self.devices.get(udid)
         root = self.root
         root.mkdir(parents=True, exist_ok=True)
-        async with Mobilebackup2Service(entry.lockdown) as svc:
-            if enable:
-                await svc.change_password(root, old=old_password, new=password)
-            else:
-                await svc.change_password(root, old=password)
+        try:
+            async with Mobilebackup2Service(entry.lockdown) as svc:
+                if enable:
+                    await svc.change_password(root, old=old_password, new=password)
+                else:
+                    await svc.change_password(root, old=password)
+        except Exception as exc:
+            if _is_bad_backup_password(exc):
+                raise BackupError(_("Wrong backup password.")) from exc
+            raise
 
 
 def _gb(n: int) -> str:
@@ -639,6 +788,12 @@ def _gb(n: int) -> str:
 
 def _date(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def _is_bad_backup_password(e: Exception) -> bool:
+    text = str(e).lower()
+    return (type(e).__name__ == "InvalidBackupPasswordError" or "invalid password" in text
+            or "mberrordomain/207" in text or "'errorcode': 207" in text)
 
 
 def _friendly(e: Exception) -> str:

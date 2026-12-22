@@ -233,7 +233,17 @@ pub(crate) async fn run(request: Request<'_>, engine: &crate::engine::Engine) ->
             .unwrap_or_default(),
         unreadable: prior
             .as_ref()
-            .map(|p| p.unreadable.clone())
+            .map(|p| {
+                p.unreadable
+                    .iter()
+                    .cloned()
+                    .chain(
+                        p.unreadable_bindings
+                            .iter()
+                            .map(|binding| format!("{}: {}", binding.path, binding.reason)),
+                    )
+                    .collect()
+            })
             .unwrap_or_default(),
         installed: !request.dry_run,
     };
@@ -686,21 +696,41 @@ pub(crate) fn reconcile_absent_bindings(
     let identity = saved.journal_identity()?;
     let prior_path = run.join("journal-reconciliation-prior");
     let prior = crate::engine::state::journal::read_prior(target, &prior_path)?;
-    ensure!(
-        prior.unfinished.is_empty() && prior.unreadable.is_empty(),
-        "journal reconciliation found unfinished or unreadable history; nothing was sent"
-    );
     let catalogue_ids: BTreeSet<_> = saved
         .catalog
         .tracks()
         .iter()
         .map(|track| track.sync_id)
         .collect();
+    ensure!(
+        prior.unfinished.is_empty(),
+        "journal reconciliation found unfinished history; nothing was sent: {}",
+        prior.unfinished.join(", ")
+    );
+    let unreadable_absent: BTreeSet<_> = prior
+        .unreadable_bindings
+        .iter()
+        .map(|binding| {
+            let pid = binding.track_pid.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unreadable journal binding has no valid track identity at {}; nothing was sent",
+                    binding.path
+                )
+            })?;
+            ensure!(
+                !catalogue_ids.contains(&pid),
+                "unreadable journal binding still exists in the complete phone snapshot at {}; nothing was sent",
+                binding.path
+            );
+            Ok(pid)
+        })
+        .collect::<Result<_>>()?;
     let absent: BTreeSet<_> = prior
         .bindings
         .iter()
         .map(|binding| binding.content.track_pid)
         .filter(|pid| !catalogue_ids.contains(pid))
+        .chain(unreadable_absent.iter().copied())
         .collect();
     ensure!(
         &absent == expected_absent,
@@ -709,7 +739,8 @@ pub(crate) fn reconcile_absent_bindings(
     let reconciled = reconcile_saved(saved, Some(&prior), None);
     ensure!(
         reconciled.gone <= expected_absent.len()
-            && reconciled.gone + reconciled.carried == prior.bindings.len()
+            && reconciled.gone + reconciled.carried
+                == prior.bindings.len() + unreadable_absent.len()
             && reconciled.matched == 0,
         "journal reconciliation could not preserve every surviving binding; nothing was sent"
     );

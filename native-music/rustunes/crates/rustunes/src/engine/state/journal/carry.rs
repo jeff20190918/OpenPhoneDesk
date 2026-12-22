@@ -28,9 +28,21 @@ pub struct PriorBinding {
     pub conversion: Option<Conversion>,
 }
 
+/// An earlier binding whose content this build cannot decode. Its track
+/// identity and path remain readable from the journal key, so a complete
+/// capture can still prove that the binding belongs to a track no longer on
+/// the phone.
+pub struct UnreadableBinding {
+    pub track_pid: Option<u64>,
+    pub path: String,
+    pub reason: String,
+}
+
 /// What an earlier journal tells a pull.
 pub struct Prior {
     pub bindings: Vec<PriorBinding>,
+    /// Bindings that cannot be decoded, with their independently stored key.
+    pub unreadable_bindings: Vec<UnreadableBinding>,
     pub reserved: BTreeSet<Reserved>,
     /// Work it left unfinished, described. Its effect is whatever the phone
     /// holds now, which the pull reads.
@@ -167,6 +179,7 @@ pub fn read_prior(directory: &Path, scratch: &Path) -> Result<Prior> {
     let has = |table: &str| has_table(&c, table);
     let mut prior = Prior {
         bindings: Vec::new(),
+        unreadable_bindings: Vec::new(),
         reserved: BTreeSet::new(),
         unfinished: Vec::new(),
         unreadable: Vec::new(),
@@ -208,7 +221,11 @@ pub fn read_prior(directory: &Path, scratch: &Path) -> Result<Prior> {
         })();
         match read {
             Ok(binding) => prior.bindings.push(binding),
-            Err(error) => prior.unreadable.push(format!("{path}: {error:#}")),
+            Err(error) => prior.unreadable_bindings.push(UnreadableBinding {
+                track_pid: track.as_slice().try_into().ok().map(u64::from_be_bytes),
+                path,
+                reason: format!("{error:#}"),
+            }),
         }
     }
     drop(rows);

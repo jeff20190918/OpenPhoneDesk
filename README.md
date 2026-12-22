@@ -93,3 +93,7 @@ The app runs locally and does not upload device data, music, pairing records, or
 Licensed under [GPL-3.0-or-later](LICENSE). OpenPhoneDesk is not affiliated with Apple Inc. or endorsed by it.
 
 [Back to language selection](#openphonedesk)
+
+### Backup viewing and editing
+
+The backup viewer supports messages, contacts, call history, notes, calendars and Safari bookmarks. Supported unencrypted backups can be edited as separate partial backups for contact fields and legacy plain-text notes. The original is preserved; restore the new copy manually. Modern notes and encrypted backups cannot currently be edited.
