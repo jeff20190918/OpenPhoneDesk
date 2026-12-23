@@ -1,12 +1,13 @@
 use anyhow::{Context, Result};
 mod audio_replacement;
 mod playlist_edit;
+mod wifi_provider;
 use idevice::{
     IdeviceService,
     afc::{AfcClient, opcode::AfcFopenMode},
     lockdown::LockdownClient,
     pairing_file::PairingFile,
-    provider::{IdeviceProvider, TcpProvider, UsbmuxdProvider},
+    provider::{IdeviceProvider, UsbmuxdProvider},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
 };
 use music_protocol as _;
@@ -426,6 +427,23 @@ async fn main() {
         }
     }
 
+    if let [flag, directory] = args.as_slice() {
+        if flag == "--music-catalog-snapshot" {
+            let dir = PathBuf::from(directory);
+            let database = dir.join("MediaLibrary.sqlitedb");
+            let wal = dir.join("MediaLibrary.sqlitedb-wal");
+            let result = read_captured_catalog(&database, wal.is_file().then_some(wal.as_path()), &dir, None, None, None).await;
+            match result {
+                Ok((response, _)) => println!("{}", serde_json::to_string(&response).expect("JSON serialization")),
+                Err(error) => {
+                    println!("{}", serde_json::json!({"ok": false, "error": format!("{error:#}")}));
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
+    }
+
     if let [flag, udid] = args.as_slice() {
         if flag == "--music-catalog" && !udid.is_empty() {
             let result = tokio::time::timeout(Duration::from_secs(90), read_music_catalog(udid, None, None)).await;
@@ -506,8 +524,6 @@ async fn read_music_catalog(
     audio_backup_directory: Option<&Path>,
     selected_track: Option<u64>,
 ) -> Result<(MusicCatalogResponse, Option<AudioExportSummary>)> {
-    use music_protocol::catalogue::sqlite::{read_library_state, read_snapshot};
-
     let provider = music_provider(udid, "OpenPhoneDesk read-only Music catalogue").await?;
     let mut afc = AfcClient::connect(provider.as_ref()).await.context("無法啟動唯讀 AFC 服務")?;
     let scratch = CaptureDirectory::create()?;
@@ -516,10 +532,10 @@ async fn read_music_catalog(
     let wal_path = scratch.0.join("MediaLibrary.sqlitedb-wal");
     let database_remote = "/iTunes_Control/iTunes/MediaLibrary.sqlitedb";
     let wal_remote = "/iTunes_Control/iTunes/MediaLibrary.sqlitedb-wal";
-    let listing = afc.list_dir("/iTunes_Control/iTunes").await?;
+    let listing = afc.list_dir("/iTunes_Control/iTunes").await.context("列出 Wi-Fi 音樂目錄")?;
     anyhow::ensure!(listing.iter().any(|name| name == "MediaLibrary.sqlitedb"), "AFC 音樂目錄缺少資料庫");
     let has_wal = listing.iter().any(|name| name == "MediaLibrary.sqlitedb-wal");
-    capture_afc_file(&mut afc, database_remote, &database, 64 * 1024 * 1024).await?;
+    capture_afc_file(&mut afc, database_remote, &database, 64 * 1024 * 1024).await.context("讀取音樂資料庫")?;
     if has_wal {
         capture_afc_file(&mut afc, wal_remote, &wal_path, 256 * 1024 * 1024).await?;
     }
@@ -535,8 +551,20 @@ async fn read_music_catalog(
         anyhow::ensure!(!afc.list_dir("/iTunes_Control/iTunes").await?.iter().any(|name| name == "MediaLibrary.sqlitedb-wal"), "iPhone 音樂資料庫 WAL 在擷取期間出現；請稍候再讀取");
         None
     };
-    let catalog = read_snapshot(&database, wal, &scratch.0).context("解析本機音樂資料庫快照")?;
-    let library_state = read_library_state(&database, wal, &scratch.0)
+    read_captured_catalog(&database, wal, &scratch.0, Some(&mut afc), audio_backup_directory, selected_track).await
+}
+
+async fn read_captured_catalog(
+    database: &Path,
+    wal: Option<&Path>,
+    scratch: &Path,
+    mut afc: Option<&mut AfcClient>,
+    audio_backup_directory: Option<&Path>,
+    selected_track: Option<u64>,
+) -> Result<(MusicCatalogResponse, Option<AudioExportSummary>)> {
+    use music_protocol::catalogue::sqlite::{read_library_state, read_snapshot};
+    let catalog = read_snapshot(database, wal, scratch).context("解析本機音樂資料庫快照")?;
+    let library_state = read_library_state(database, wal, scratch)
         .context("讀取本機歌單唯讀索引")?;
     anyhow::ensure!(
         library_state.user_version == catalog.user_version(),
@@ -545,7 +573,7 @@ async fn read_music_catalog(
     let audio_summary = if let Some(output_directory) = audio_backup_directory {
         anyhow::ensure!(!output_directory.exists(), "備份目的資料夾已存在，為避免覆寫已停止：{}", output_directory.display());
         fs::create_dir(output_directory).context("建立新的音樂備份資料夾")?;
-        Some(export_music_audio_files(&mut afc, &catalog, output_directory, selected_track).await?)
+        Some(export_music_audio_files(afc.as_deref_mut().context("缺少音樂服務")?, &catalog, output_directory, selected_track).await?)
     } else {
         None
     };
@@ -925,12 +953,7 @@ pub(crate) async fn music_provider(udid: &str, label: &str) -> Result<Box<dyn Id
             pairing_file.udid.as_deref().is_none_or(|paired| paired == udid),
             "配對記錄的裝置識別碼不符"
         );
-        return Ok(Box::new(TcpProvider {
-            addr: address,
-            scope_id: None,
-            pairing_file,
-            label: label.to_owned(),
-        }));
+        return Ok(Box::new(wifi_provider::WifiProvider::new(address, pairing_file, label)));
     }
 
     let device = list_usb_devices()

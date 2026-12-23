@@ -20,7 +20,7 @@ SOURCE_DIRS = {"app", "checks", "docs", "installer", "native-music", "scripts", 
 TEXT_SUFFIXES = {
     ".py", ".rs", ".md", ".txt", ".toml", ".lock", ".json", ".plist",
     ".js", ".cjs", ".css", ".html", ".svg", ".ps1", ".bat", ".sh", ".iss",
-    ".yml", ".yaml", ".sql", ".c", ".h", ".desktop",
+    ".yml", ".yaml", ".sql", ".c", ".h", ".desktop", ".proto",
 }
 FIXTURE_HASHES = {
     "silence-alac.m4a": "e8e1bdb74828640934c26a54e5d439353d53ddbba8dd92781b940413ba1d3d71",
@@ -65,7 +65,8 @@ def main() -> int:
         if name not in ROOT_FILES and rel.parts[0] not in SOURCE_DIRS:
             continue
         if (name.startswith("docs/screenshots/") or name.startswith("native-music/rustunes/docs/")
-                or "target" in rel.parts or "bin" in rel.parts):
+                or "target" in rel.parts or "bin" in rel.parts
+                or (name.startswith("native-music/vendor/") and rel.name in {".cargo-ok", "Cargo.toml.orig"})):
             continue
         path = ROOT / rel
         if not path.exists():

@@ -2,18 +2,21 @@
 
 import asyncio
 import logging
+import ipaddress
+import json
 import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from pymobiledevice3 import usbmux
-from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux, get_mobdev2_lockdowns
+from pymobiledevice3.lockdown import (LockdownClient, create_using_usbmux,
+                                      create_using_mobdev2, get_mobdev2_lockdowns)
 from pymobiledevice3.services.afc import AfcService
 
 from .i18n import _
 from .mobiledevice import USBMUXD_SOCKET
-from .system import IS_WINDOWS
+from .system import DATA_DIR, IS_WINDOWS
 
 log = logging.getLogger(__name__)
 
@@ -47,10 +50,63 @@ class DeviceManager:
         # Wi-Fi devices found via Bonjour (mobdev2) when usbmuxd does not expose them
         self._wifi_lockdowns: dict[str, LockdownClient] = {}
         self._wifi_addresses: dict[str, str] = {}
+        self._known_wifi = self._load_wifi_addresses()
         self._scan_lock = asyncio.Lock()
         self._last_wifi_scan = 0.0
         self._last_wifi_probe: dict[str, float] = {}
         self.usbmux_error: Optional[str] = None
+
+    @staticmethod
+    def _load_wifi_addresses() -> dict[str, str]:
+        try:
+            data = json.loads((DATA_DIR / "wifi-addresses.json").read_text(encoding="utf-8"))
+            return {str(udid): str(ipaddress.ip_address(address))
+                    for udid, address in data.items()
+                    if isinstance(udid, str) and isinstance(address, str)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def _remember_wifi_address(self, udid: str, address: str) -> None:
+        try:
+            address = str(ipaddress.ip_address(address))
+        except ValueError:
+            return
+        if self._known_wifi.get(udid) == address:
+            return
+        self._known_wifi[udid] = address
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            path = DATA_DIR / "wifi-addresses.json"
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self._known_wifi), encoding="utf-8")
+            temporary.replace(path)
+        except OSError as exc:
+            log.warning("Could not save Wi-Fi address: %s", exc)
+
+    async def _reconnect_known_wifi(self, found: dict[str, str], seen: set[str]) -> None:
+        for udid, address in self._known_wifi.items():
+            if udid in seen or udid in self._wifi_lockdowns or udid in found:
+                continue
+            try:
+                ld = await asyncio.wait_for(
+                    create_using_mobdev2(hostname=address, udid=udid), WIFI_PROBE_TIMEOUT)
+            except Exception:
+                continue
+            if not ld.paired or ld.udid != udid:
+                await self._close_quietly(ld)
+                continue
+            self._wifi_lockdowns[udid] = ld
+            self._wifi_addresses[udid] = address
+            found.setdefault(udid, "WiFi")
+
+    async def refresh_wifi_address(self, udid: str) -> Optional[str]:
+        """Refresh Bonjour addresses without discarding a working device session."""
+        self._last_wifi_scan = 0.0
+        await self.list_devices(scan_wifi=True)
+        entry = self.devices.get(udid)
+        if entry and entry.connection == "WiFi":
+            return entry.wifi_address or self._wifi_addresses.get(udid)
+        return self._wifi_addresses.get(udid)
 
     async def list_devices(self, scan_wifi: bool = False) -> list[dict[str, Any]]:
         async with self._scan_lock:
@@ -110,6 +166,7 @@ class DeviceManager:
                             await self._close_quietly(ld)
                             continue
                         wifi_seen.add(ld.udid)
+                        self._remember_wifi_address(ld.udid, str(ip))
                         self._wifi_addresses[ld.udid] = str(ip)
                         found.setdefault(ld.udid, "WiFi")
                         entry = self.devices.get(ld.udid)
@@ -135,6 +192,7 @@ class DeviceManager:
                             if entry is None or entry.lockdown is not stale:
                                 await self._close_quietly(stale)
                             self._wifi_addresses.pop(udid, None)
+                await self._reconnect_known_wifi(found, wifi_seen)
             # Verify a retained network connection before promoting it after USB removal.
             for udid, ld in list(self._wifi_lockdowns.items()):
                 entry = self.devices.get(udid)

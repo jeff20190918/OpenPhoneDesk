@@ -354,8 +354,8 @@ fn retain_failed_attempt(trace: &Path, error: &anyhow::Error, late: bool) -> Res
             "deadline_renewed":false, "phone_writes":0,
         }),
     )?;
-    File::open(&failed)?.sync_all()?;
-    File::open(trace)?.sync_all()?;
+    sync_capture_directory(&failed)?;
+    sync_capture_directory(trace)?;
     Ok(())
 }
 

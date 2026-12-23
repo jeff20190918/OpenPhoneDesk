@@ -1,4 +1,6 @@
 import asyncio
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -34,6 +36,37 @@ def discovery(client):
 
 
 class WifiSessionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        patcher = patch("app.device.DATA_DIR", Path(directory.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_known_paired_address_reconnects_without_bonjour(self):
+        manager = DeviceManager()
+        manager._known_wifi = {"test-device": "192.0.2.1"}
+        client = Lockdown()
+        client.paired = True
+        with patch("app.device.usbmux.list_devices", new=AsyncMock(return_value=[])), \
+             patch("app.device.get_mobdev2_lockdowns", no_devices), \
+             patch("app.device.create_using_mobdev2", new=AsyncMock(return_value=client)) as connect:
+            devices = await manager.list_devices(scan_wifi=True)
+        self.assertEqual(devices[0]["connection"], "WiFi")
+        connect.assert_awaited_once_with(hostname="192.0.2.1", udid="test-device")
+        await manager.close_all()
+
+    async def test_known_address_rejects_wrong_device(self):
+        manager = DeviceManager()
+        manager._known_wifi = {"test-device": "192.0.2.1"}
+        client = Lockdown()
+        client.paired = True
+        client.udid = "other-device"
+        with patch("app.device.create_using_mobdev2", new=AsyncMock(return_value=client)):
+            await manager._reconnect_known_wifi({}, set())
+        self.assertFalse(manager._wifi_lockdowns)
+        client.aclose.assert_awaited_once()
+
     def manager(self, client):
         manager = DeviceManager()
         manager.devices[client.udid] = DeviceEntry(client.udid, "WiFi", lockdown=client)

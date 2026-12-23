@@ -129,8 +129,7 @@ class MusicManager:
             raise MusicError("裝置透過 Wi-Fi 顯示連線，但尚未取得音樂傳輸位址；請重新掃描 Wi-Fi 裝置")
         return True, entry.wifi_address
 
-    @staticmethod
-    def _environment(wifi_address: str | None = None) -> dict[str, str]:
+    def _environment(self, wifi_address: str | None = None) -> dict[str, str]:
         environment = os.environ.copy()
         ffmpeg = ROOT / "ffmpeg" / "bin"
         if os.name == "nt" and (ffmpeg / "ffmpeg.exe").is_file():
@@ -144,11 +143,50 @@ class MusicManager:
         return environment
 
     async def _catalog_process(self, udid: str) -> dict[str, Any]:
-        _wifi, address = await self._transport(udid)
+        wifi, address = await self._transport(udid)
+        attempts = 4 if wifi else 1
+        for attempt in range(attempts):
+            try:
+                return await self._read_catalog(udid, address)
+            except MusicError:
+                if attempt + 1 == attempts:
+                    raise
+                log.warning("Wi-Fi music catalogue read failed; retrying (%s/%s)", attempt + 1, attempts)
+                await asyncio.sleep(min(2 ** attempt, 4))
+                # Rediscover the same phone without changing or resending a write.
+                if self.devices is not None:
+                    await self.devices.refresh_wifi_address(udid)
+                    entry = self.devices.devices.get(udid)
+                    if entry and entry.connection == "WiFi" and entry.wifi_address:
+                        address = entry.wifi_address
+        raise MusicError("讀取 iPhone 音樂曲庫失敗")
+
+    async def _read_catalog(self, udid: str, address: str | None) -> dict[str, Any]:
+        if address:
+            from .music_wifi_catalog import capture_wifi_catalog, catalog_temp_directory
+
+            lockdown = self.devices._wifi_lockdowns.get(udid) if self.devices else None
+            if lockdown is None and self.devices:
+                entry = self.devices.devices.get(udid)
+                if entry and entry.connection == "WiFi":
+                    lockdown = entry.lockdown
+            if lockdown is None:
+                raise MusicError("找不到已配對的 Wi-Fi 工作階段，請重新掃描裝置")
+            try:
+                with catalog_temp_directory() as folder:
+                    await capture_wifi_catalog(lockdown, Path(folder))
+                    return await self._catalog_command("--music-catalog-snapshot", folder)
+            except MusicError:
+                raise
+            except Exception as exc:
+                raise MusicError(f"Wi-Fi 曲庫讀取失敗（{type(exc).__name__}）；手機資料未變更") from exc
+        return await self._catalog_command("--music-catalog", udid)
+
+    async def _catalog_command(self, *args: str) -> dict[str, Any]:
         proc = await asyncio.create_subprocess_exec(
-            str(self._binary("opendesk-music.exe")), "--music-catalog", udid,
+            str(self._binary("opendesk-music.exe")), *args,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=self._environment(address), **_subprocess_options(),
+            env=self._environment(), **_subprocess_options(),
         )
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=100)
