@@ -300,12 +300,12 @@ async def video_info(udid: str, path: str, request: Request):
 
 @app.get("/api/devices/{udid}/video")
 async def video_preview(udid: str, path: str, request: Request, t: float = 0):
-    """The video converted on the fly to H.264, which the browser can show (see video.py)."""
+    """Stream a WebM video preview (see video.py)."""
     if not video.available():
         raise HTTPException(501, _("ffmpeg not found in PATH"))
     base = str(request.base_url).rstrip("/")
     return StreamingResponse(video.stream(base, udid, path, max(0.0, t), gone=request.is_disconnected),
-                             media_type="video/mp4", headers={"Cache-Control": "no-store"})
+                             media_type="video/webm", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/devices/{udid}/file")
@@ -812,7 +812,7 @@ async def icloud_video(udid: str, guid: str, request: Request, t: float = 0):
     await _icloud(acc.asset, guid)  # a clear error now rather than ffmpeg failing later
     url = _icloud_source(request, udid, guid)
     return StreamingResponse(video.stream_url(url, max(0.0, t), gone=request.is_disconnected),
-                             media_type="video/mp4", headers={"Cache-Control": "no-store"})
+                             media_type="video/webm", headers={"Cache-Control": "no-store"})
 
 
 class ICloudDelete(BaseModel):

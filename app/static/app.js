@@ -1564,8 +1564,7 @@ function openLightbox(idx) {
   $("#lb-name").textContent = `${it.name}${it.live ? " · " + t("Live Photo (hover to play)") : ""} · ${fmtBytes(itemBytes(it))} · ${new Date(itemTime(it)).toLocaleString(LOCALE)}`;
   $("#lightbox").hidden = false;
 }
-// iPhone videos are HEVC, which Edge/Chrome on Windows play as audio only: the server converts them
-// on the fly (video.py). That stream can't seek by itself, so the bar below restarts it at the chosen time.
+// Convert to WebM when the embedded Qt browser cannot decode the original.
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
   return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(s % 60).padStart(2, "0")}`; };
 // src: {info: URL of the probe, stream: (sec) => URL of the conversion from sec s, direct: URL of the file}
@@ -1577,35 +1576,42 @@ async function openVideo(body, idx, src) {
   msg.textContent = t("Preparing the video…");
   let info;
   try { info = await api(src.info); }
-  catch { info = { direct: true, duration: 0 }; }
+  catch { info = { direct: false, duration: 0 }; }
   if (lbIdx !== idx || $("#lightbox").hidden) return;
-  if (info.direct) {  // H.264: the browser plays the file itself, with normal seeking
-    msg.textContent = "";
-    v.src = src.direct;
-    v.onerror = () => { msg.textContent = t("This video can't be played here. Download it to watch."); };
-    return;
-  }
-  v.controls = false;  // the browser's own bar can't seek a live conversion: ours below does
-  v.onclick = () => (v.paused ? v.play() : v.pause());
-  bar.hidden = false;
-  range.max = Math.max(1, Math.floor(info.duration));
-  let offset = 0, dragging = false;
-  const show = (sec) => (label.textContent = `${fmtTime(sec)} / ${fmtTime(info.duration)}`);
-  const play = (sec) => {
-    offset = sec;
-    msg.textContent = t("Converting the video ({codec} {w}×{h}) for playback…",
-      { codec: info.codec?.toUpperCase() || "HEVC", w: info.width || "", h: info.height || "" });
-    stopVideo(v);  // end the previous conversion before starting the next
-    v.src = src.stream(sec);
-    v.play().catch(() => {});
+  const convert = () => {
+    v.onerror = () => { msg.textContent = t("Couldn't convert this video. Download it to watch."); };
+    v.controls = false;
+    v.onclick = () => (v.paused
+      ? v.play().catch(() => { msg.textContent = t("Click the video to pause · use the bar to skip"); })
+      : v.pause());
+    bar.hidden = false;
+    range.max = Math.max(1, Math.floor(info.duration || 0));
+    let offset = 0, dragging = false;
+    const show = (sec) => (label.textContent = `${fmtTime(sec)} / ${fmtTime(info.duration || 0)}`);
+    const play = (sec) => {
+      offset = sec;
+      msg.textContent = t("Converting the video ({codec} {w}×{h}) for playback…",
+        { codec: info.codec?.toUpperCase() || "", w: info.width || "", h: info.height || "" });
+      stopVideo(v);
+      v.oncanplay = () => v.play().catch(() => {
+        msg.textContent = t("Click the video to pause · use the bar to skip");
+      });
+      v.src = src.stream(sec);
+    };
+    v.onplaying = () => { msg.textContent = t("Click the video to pause · use the bar to skip"); };
+    v.ontimeupdate = () => { const sec = offset + v.currentTime; if (!dragging) range.value = sec; show(sec); };
+    range.oninput = () => { dragging = true; show(Number(range.value)); };
+    range.onchange = () => { dragging = false; play(Number(range.value)); };
+    show(0);
+    play(0);
   };
-  v.onplaying = () => { msg.textContent = t("Click the video to pause · use the bar to skip"); };
-  v.onerror = () => { msg.textContent = t("Couldn't convert this video. Download it to watch."); };
-  v.ontimeupdate = () => { const sec = offset + v.currentTime; if (!dragging) range.value = sec; show(sec); };
-  range.oninput = () => { dragging = true; show(Number(range.value)); };
-  range.onchange = () => { dragging = false; play(Number(range.value)); };
-  show(0);
-  play(0);
+  if (info.direct && v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')) {
+    msg.textContent = "";
+    v.onerror = convert;
+    v.src = src.direct;
+  } else {
+    convert();
+  }
 }
 
 // Abort a video's download: just removing the element can leave its request (and the server's
