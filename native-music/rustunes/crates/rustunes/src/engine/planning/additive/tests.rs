@@ -880,6 +880,33 @@ fn an_untested_media_library_version_blocks_the_entire_additive_plan() {
 }
 
 #[test]
+fn an_untested_media_library_version_does_not_block_a_noop_plan() {
+    let source = sources();
+    let existing = fingerprint::read(&fixture()).unwrap();
+    let catalog = music_protocol::test_support::catalogue::modified_collection_catalog(
+        13,
+        "PRAGMA user_version=2420000;",
+    );
+    let index = load(&catalog, &receipt(&catalog, &existing, false)).unwrap();
+    let plan = build(
+        &source,
+        &catalog,
+        &index,
+        &identity(),
+        None,
+        &candidates(&source),
+    )
+    .unwrap();
+
+    assert!(plan.compatibility_blockers.is_empty());
+    assert!(
+        plan.sources
+            .iter()
+            .all(|row| matches!(row.decision, Decision::Skip { .. } | Decision::Keep))
+    );
+}
+
+#[test]
 fn collision_checks_are_casefolded_and_pending_groups_keep_predetermined_ids() {
     let catalog = music_protocol::test_support::catalogue::collection_catalog(13);
     let mut planner = Planner::new(&catalog, &BTreeSet::new());
@@ -1237,6 +1264,59 @@ fn planner_ownership_uses_only_active_lifetime_after_retire_and_same_audio_readd
     assert_eq!(
         before,
         fs::read(temp.0.join("journal/journal.sqlite")).unwrap()
+    );
+}
+
+#[test]
+fn stale_verified_binding_absent_from_complete_index_does_not_block_additive_planning() {
+    use crate::engine::state::journal::test_support;
+    let catalog = music_protocol::test_support::catalogue::collection_catalog(13);
+    let fp = fingerprint::read(&fixture()).unwrap();
+    let (scope, identity) = journal_scope_for_consumers();
+    let mut r = receipt(&catalog, &fp, false);
+    r["identity"] = json!({
+        "device_identifier_sha256":hex(&identity.device_identifier_sha256),
+        "library_identity_sha256":hex(&identity.library_identity_sha256)
+    });
+    let index = load_for(&catalog, &r, &identity).unwrap();
+    let mut stale = Content {
+        source: index.tracks()[&u64::MAX].fingerprint.clone().into(),
+        track_pid: u64::MAX - 1,
+        path: "iTunes_Control/Music/F39/OLDX.m4a".into(),
+        artwork: None,
+        collection: None,
+    };
+    let temp = Temp::new();
+    let mut journal = Journal::create(&temp.0.join("journal"), &scope).unwrap();
+    test_support::insert_verified(&mut journal, stale.clone());
+
+    let view = JournalView::read(
+        Some(JournalEvidence {
+            journal: &journal,
+            identity: &scope,
+        }),
+        &identity,
+        &index,
+    )
+    .unwrap();
+    assert!(view.blockers.is_empty());
+    assert!(view.binding(stale.track_pid, &index).is_none());
+
+    stale.track_pid = u64::MAX;
+    test_support::insert_verified(&mut journal, stale);
+    let view = JournalView::read(
+        Some(JournalEvidence {
+            journal: &journal,
+            identity: &scope,
+        }),
+        &identity,
+        &index,
+    )
+    .unwrap();
+    assert!(
+        view.blockers
+            .iter()
+            .any(|blocker| blocker == "verified_binding_drift:ffffffffffffffff")
     );
 }
 
@@ -2187,6 +2267,115 @@ impl OwnedMpeg {
         )
         .unwrap()
     }
+}
+
+#[test]
+fn an_existing_encoded_audio_skip_revalidates_without_an_add_candidate() {
+    let temp = Temp::new();
+    let source_root = temp.0.join("source");
+    fs::create_dir(&source_root).unwrap();
+    let bytes = tagged_flac(&FLAC_TAGS);
+    let path = source_root.join("song.flac");
+    fs::write(&path, &bytes).unwrap();
+    let source = inspect(&select(&source_root, &SelectionOptions::default()).unwrap()).unwrap();
+    let prepared = PreparedSource::read_expected(&path, &source.mp3_tracks[0].source).unwrap();
+    let identity = prepared.identity();
+    let encoded = identity.audio.encoded().unwrap();
+    let catalog = music_protocol::test_support::catalogue::modified_collection_catalog(
+        13,
+        &format!("UPDATE item_extra SET file_size={};", identity.file_bytes),
+    );
+    let mut value = receipt(&catalog, &fingerprint::read(&fixture()).unwrap(), true);
+    let record = &mut value["other_records"][0];
+    record["file_bytes"] = json!(identity.file_bytes);
+    record["full_file_sha256"] = json!(hex(&identity.full_file_sha256));
+    record["attributes"]["st_size"] = json!(identity.file_bytes.to_string());
+    record["codec"] = json!({
+        "kind":"encoded-audio",
+        "format":encoded.format.name(),
+        "sample_rate":encoded.sample_rate,
+        "channels":encoded.channels,
+        "bits_per_sample":encoded.bits_per_sample,
+        "packets":encoded.packets,
+        "coded_samples":encoded.coded_samples,
+        "audio_offset":encoded.audio_offset,
+        "audio_bytes":encoded.audio_bytes,
+        "config_sha256":hex(&encoded.config_sha256),
+        "audio_sha256":hex(&encoded.audio_sha256),
+    });
+    let index = load(&catalog, &value).unwrap();
+    let (scope, identity) = journal_scope_for_consumers();
+    let journal = Journal::create(&temp.0.join("journal"), &scope).unwrap();
+    let candidate = BTreeMap::from([(
+        source.mp3_tracks[0].relative_path.clone(),
+        Candidate {
+            ids: CandidateIds {
+                track: 1001,
+                album: Some(1002),
+                artist: Some(1003),
+            },
+            path: "iTunes_Control/Music/F39/ABCD.flac".into(),
+        },
+    )]);
+    let build_plan = |candidates: &BTreeMap<String, Candidate>| {
+        build(
+            &source,
+            &catalog,
+            &index,
+            &identity,
+            Some(JournalEvidence {
+                journal: &journal,
+                identity: &scope,
+            }),
+            candidates,
+        )
+        .unwrap()
+    };
+    for plan in [build_plan(&candidate), build_plan(&BTreeMap::new())] {
+        assert!(matches!(
+            &plan.sources[0].decision,
+            Decision::Skip {
+                code: "phone_audio_already_exists",
+                ..
+            }
+        ));
+    }
+
+    // A journal may still name an insertion that is absent from a later,
+    // complete phone index. That historical binding alone must not suppress
+    // adding the source again.
+    let current_index = load(
+        &catalog,
+        &receipt(&catalog, &fingerprint::read(&fixture()).unwrap(), false),
+    )
+    .unwrap();
+    let mut stale_journal = Journal::create(&temp.0.join("stale-journal"), &scope).unwrap();
+    crate::engine::state::journal::test_support::insert_verified(
+        &mut stale_journal,
+        Content {
+            source: source.mp3_tracks[0].source.transferred_identity().unwrap(),
+            track_pid: u64::MAX - 1,
+            path: "iTunes_Control/Music/F39/ABCD.flac".into(),
+            artwork: None,
+            collection: None,
+        },
+    );
+    let stale_binding_plan = build(
+        &source,
+        &catalog,
+        &current_index,
+        &identity,
+        Some(JournalEvidence {
+            journal: &stale_journal,
+            identity: &scope,
+        }),
+        &candidate,
+    )
+    .unwrap();
+    assert!(matches!(
+        stale_binding_plan.sources[0].decision,
+        Decision::Add { .. }
+    ));
 }
 
 #[test]

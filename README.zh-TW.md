@@ -33,7 +33,7 @@ APP 可檢查最新版本並開啟 Releases 下載頁，不會自動下載或替
 需要 Python 3.13 與 Git。環境設定與建置方式請見[貢獻指南](CONTRIBUTING.md)。Windows 桌面版建置指令：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
+powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
 ```
 
 ## 隱私與授權

@@ -8,11 +8,13 @@
 - Rust stable 與 Cargo
 - Windows 建置音樂元件時需要 GNU 工具鏈（可用 `rustup target add x86_64-pc-windows-gnu`，並安裝相容的 MinGW-w64）。
 
-一般開發可執行 `python run.py`。Windows 桌面免安裝版可執行：
+一般開發可執行 `python run.py`。公司與家裡的 Windows 桌面發佈版都使用相同的絕對專案路徑 `D:\Jeff_App\iPhoneManager`，並執行同一入口：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
+powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
 ```
+
+產物固定更新至 `dist\OpenPhoneDesk`，免安裝 ZIP 與它同在 `dist`。`build` 只保留編譯快取與暫存，不作為啟動或交付路徑。建置會先產生 Rust 音樂後端，再封裝桌面程式，保留既有 `dist\OpenPhoneDesk\Temp`，並執行隱私與啟動檢查。
 
 請只提交與變更直接相關的程式碼、文件和合成測試素材。不要提交使用者資料、手機配對紀錄、歌曲或封面、韌體、資料庫、日誌、擷取內容、私人截圖、建置輸出或本機路徑。變更裝置寫入或同步行為時，請說明安全驗證方式及尚未涵蓋的裝置／系統版本。
 

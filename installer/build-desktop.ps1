@@ -5,7 +5,7 @@
 .DESCRIPTION
   Uses PySide6 Qt WebEngine for a standalone desktop window and keeps the existing
   local UI and Python API together so all current screens remain available.
-  Output: build\desktop-dist\OpenPhoneDesk\OpenPhoneDesk.exe
+  Final output: dist\OpenPhoneDesk\OpenPhoneDesk.exe
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
@@ -56,8 +56,8 @@ VSVersionInfo(
 )
 "@
 Set-Content -LiteralPath $VersionInfoPath -Value $VersionInfo -Encoding ascii
-if ([System.IO.Path]::GetFileName($OutputFolder) -cne $OutputFolder -or [string]::IsNullOrWhiteSpace($OutputFolder)) {
-    throw "OutputFolder must be a single folder name"
+if ($OutputFolder -cne "OpenPhoneDesk") {
+    throw "OutputFolder is fixed to OpenPhoneDesk"
 }
 
 if (-not $Python) {
@@ -161,8 +161,9 @@ if ($FfmpegExitCode -ne 0) { throw "Couldn't record the bundled FFmpeg build con
 $PyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
 $DesktopOut = Join-Path $DistDir $OutputFolder
 $ResolvedDesktopOut = [System.IO.Path]::GetFullPath($DesktopOut)
-if (-not $ResolvedDesktopOut.StartsWith($ResolvedBuild, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing to recreate a desktop output outside build/: $ResolvedDesktopOut"
+$ResolvedDist = [System.IO.Path]::GetFullPath($DistDir).TrimEnd('\') + '\'
+if (-not $ResolvedDesktopOut.StartsWith($ResolvedDist, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to recreate a desktop output outside dist/: $ResolvedDesktopOut"
 }
 if (Test-Path $DesktopOut) { Remove-Item -LiteralPath $DesktopOut -Recurse -Force }
 $Args = @(
@@ -228,4 +229,56 @@ $Smoke = Start-Process -FilePath $Exe -ArgumentList "--startup-check" `
 if ($Smoke.ExitCode -ne 0) { throw "Packaged desktop startup check failed with exit code $($Smoke.ExitCode)" }
 $files = Get-ChildItem (Split-Path $Exe) -Recurse -File
 $size = ($files | Measure-Object Length -Sum).Sum
-Write-Host ("Portable desktop app: {0} ({1:N0} MB, {2} files)" -f $Exe, ($size / 1MB), $files.Count) -ForegroundColor Green
+Write-Host ("Staged desktop app: {0} ({1:N0} MB, {2} files)" -f $Exe, ($size / 1MB), $files.Count)
+
+$FinalOut = Join-Path $Root "dist\OpenPhoneDesk"
+$ResolvedFinalOut = [System.IO.Path]::GetFullPath($FinalOut)
+$ResolvedDist = [System.IO.Path]::GetFullPath((Join-Path $Root "dist")).TrimEnd('\') + '\'
+if (-not $ResolvedFinalOut.StartsWith($ResolvedDist, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to promote a desktop output outside dist/: $ResolvedFinalOut"
+}
+$DistParent = Split-Path -Parent $FinalOut
+New-Item -ItemType Directory -Force -Path $DistParent | Out-Null
+$PreviousOut = Join-Path $DistParent (".OpenPhoneDesk-previous-" + [guid]::NewGuid().ToString("N"))
+$TempBackup = Join-Path $DistParent (".OpenPhoneDesk-Temp-" + [guid]::NewGuid().ToString("N"))
+$UserDataBackup = Join-Path $DistParent (".OpenPhoneDesk-UserData-" + [guid]::NewGuid().ToString("N"))
+$OldTemp = Join-Path $FinalOut "Temp"
+$OldUserData = Join-Path $FinalOut "UserData"
+$HadOldOutput = Test-Path -LiteralPath $FinalOut -PathType Container
+$HadTemp = $HadOldOutput -and (Test-Path -LiteralPath $OldTemp -PathType Container)
+$HadUserData = $HadOldOutput -and (Test-Path -LiteralPath $OldUserData -PathType Container)
+try {
+    if ($HadTemp) { Move-Item -LiteralPath $OldTemp -Destination $TempBackup }
+    if ($HadUserData) { Move-Item -LiteralPath $OldUserData -Destination $UserDataBackup }
+    if ($HadOldOutput) { Move-Item -LiteralPath $FinalOut -Destination $PreviousOut }
+    Move-Item -LiteralPath $DesktopOut -Destination $FinalOut
+    if ($HadTemp) { Move-Item -LiteralPath $TempBackup -Destination (Join-Path $FinalOut "Temp") }
+    if ($HadUserData) { Move-Item -LiteralPath $UserDataBackup -Destination (Join-Path $FinalOut "UserData") }
+
+    $FinalExe = Join-Path $FinalOut "$ApplicationName.exe"
+    $FinalSmoke = Start-Process -FilePath $FinalExe -ArgumentList "--startup-check" `
+        -WorkingDirectory $env:TEMP -PassThru -Wait
+    if ($FinalSmoke.ExitCode -ne 0) {
+        throw "Final desktop startup check failed with exit code $($FinalSmoke.ExitCode)"
+    }
+} catch {
+    if ($HadTemp -and (Test-Path -LiteralPath (Join-Path $FinalOut "Temp"))) {
+        Move-Item -LiteralPath (Join-Path $FinalOut "Temp") -Destination $TempBackup -Force
+    }
+    if ($HadUserData -and (Test-Path -LiteralPath (Join-Path $FinalOut "UserData"))) {
+        Move-Item -LiteralPath (Join-Path $FinalOut "UserData") -Destination $UserDataBackup -Force
+    }
+    if (Test-Path -LiteralPath $FinalOut) { Remove-Item -LiteralPath $FinalOut -Recurse -Force }
+    if ($HadOldOutput -and (Test-Path -LiteralPath $PreviousOut)) {
+        Move-Item -LiteralPath $PreviousOut -Destination $FinalOut
+    }
+    if ($HadTemp -and (Test-Path -LiteralPath $TempBackup)) {
+        Move-Item -LiteralPath $TempBackup -Destination (Join-Path $FinalOut "Temp") -Force
+    }
+    if ($HadUserData -and (Test-Path -LiteralPath $UserDataBackup)) {
+        Move-Item -LiteralPath $UserDataBackup -Destination (Join-Path $FinalOut "UserData") -Force
+    }
+    throw
+}
+if (Test-Path -LiteralPath $PreviousOut) { Remove-Item -LiteralPath $PreviousOut -Recurse -Force }
+Write-Host ("Portable desktop app: {0} ({1:N0} MB, {2} files)" -f $FinalExe, ($size / 1MB), $files.Count) -ForegroundColor Green

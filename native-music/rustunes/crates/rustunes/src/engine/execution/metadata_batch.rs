@@ -1007,12 +1007,10 @@ pub(crate) async fn set(
                     state: state.as_str(),
                 })?;
 
-                let (refreshed_identity, refreshed) = capture_tag_before(
-                    &directory.join("catalogue-only-after-resume"),
-                    &control,
-                )
-                .await
-                .context("refreshing the catalogue after settling the previous tag edit")?;
+                let (refreshed_identity, refreshed) =
+                    capture_tag_before(&directory.join("catalogue-only-after-resume"), &control)
+                        .await
+                        .context("refreshing the catalogue after settling the previous tag edit")?;
                 ensure!(
                     refreshed_identity.device_digest() == tag_identity.device_digest()
                         && refreshed_identity.library_digest() == tag_identity.library_digest(),

@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     engine::execution::apply,
     engine::execution::cover,
-    engine::execution::run_journal::{Ask, Captured, RunJournal},
+    engine::execution::run_journal::{Ask, Captured, RunJournal, Taken},
     engine::planning::additive::{ArtworkDecision, Decision},
     engine::planning::saved_plan,
     engine::planning::source_collection::SelectionOptions,
@@ -22,6 +22,16 @@ use crate::{
     },
 };
 use music_protocol::protocol::trace::private_write;
+
+fn absent_active_binding_ids(
+    active: impl IntoIterator<Item = u64>,
+    catalogue: &std::collections::BTreeSet<u64>,
+) -> std::collections::BTreeSet<u64> {
+    active
+        .into_iter()
+        .filter(|track| !catalogue.contains(track))
+        .collect()
+}
 
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
@@ -170,6 +180,21 @@ fn removed_first(error: &anyhow::Error) -> Option<&RemovedFirst> {
         .find_map(|cause| cause.downcast_ref::<RemovedFirst>())
 }
 
+/// A plan made entirely of skipped inputs has no phone-side work to recheck.
+/// In particular, avoiding a second catalogue capture prevents harmless iOS
+/// renumbering between planning and apply from turning a no-op into a failure.
+fn unchanged_skip_only<'a>(
+    decisions: impl IntoIterator<Item = &'a Decision>,
+    has_removals: bool,
+    coordinated: bool,
+) -> bool {
+    !has_removals
+        && !coordinated
+        && decisions
+            .into_iter()
+            .all(|decision| matches!(decision, Decision::Skip { .. }))
+}
+
 /// The same sync, with its insert batches linked as steps of an Active
 /// `coordination` (a replacement); the caller holds its permit.
 pub(crate) async fn run_with(
@@ -239,7 +264,7 @@ pub(crate) async fn run_with(
         path: snapshot_path,
         snapshot: saved,
         identity,
-        ..
+        taken,
     } = captured;
     let compatibility_blocked = !saved.catalog.user_version_tested();
     let journal = resolved.path().to_path_buf();
@@ -273,6 +298,32 @@ pub(crate) async fn run_with(
             "the phone holds tracks without audio that no unfinished insertion explains; nothing was sent"
         );
     }
+    if coordination.is_none()
+        && !options.dry_run
+        && taken == Taken::ByThisRun
+        && journal.join("journal.sqlite").is_file()
+    {
+        let current = Journal::open_read_only(&journal, &identity)?;
+        let catalogue: std::collections::BTreeSet<_> = saved
+            .catalog
+            .tracks()
+            .iter()
+            .map(|track| track.sync_id)
+            .collect();
+        let absent = absent_active_binding_ids(
+            current
+                .active_bindings()?
+                .into_iter()
+                .map(|binding| binding.binding.content.track_pid),
+            &catalogue,
+        );
+        drop(current);
+        if !absent.is_empty() {
+            crate::engine::execution::pull::reconcile_absent_bindings(
+                &saved, &journal, &run, &absent,
+            )?;
+        }
+    }
     let plan = run.join("plan.json");
     let plan_options = options.selection.clone();
     let source = options.source.to_path_buf();
@@ -301,30 +352,36 @@ pub(crate) async fn run_with(
         planning_engine.emit(Event::PlanReady(&report))?;
         let skipped = Skipped::planned(&report.plan);
         if !report.plan.compatibility_blockers.is_empty() {
-            return Ok((Some(holds(&report.plan)), Vec::new(), skipped, false));
+            return Ok((Some(holds(&report.plan)), Vec::new(), skipped, false, false));
         }
         // The plan was made with the removals' tracks on the phone; one it
         // matches must go first, and the sync plan again without it.
         let preserved = &report.plan.preserved_unmatched_device_tracks;
         if left.iter().any(|track| !preserved.contains(track)) {
-            return Ok::<_, anyhow::Error>((None, Vec::new(), skipped, true));
+            return Ok::<_, anyhow::Error>((None, Vec::new(), skipped, true, false));
         }
         if let Some(pinned) = &pinned {
             pinned.check_sync(&report.plan)?;
         }
         if report.ready() {
+            let unchanged_skip_only = unchanged_skip_only(
+                report.plan.sources.iter().map(|row| &row.decision),
+                !left.is_empty(),
+                coordination.is_some(),
+            );
             return Ok((
                 None,
                 metadata_batch::source_updates(&report.plan)?,
                 skipped,
                 false,
+                unchanged_skip_only,
             ));
         }
-        Ok((Some(holds(&report.plan)), Vec::new(), skipped, false))
+        Ok((Some(holds(&report.plan)), Vec::new(), skipped, false, false))
     })
     .await
     .context("planning task failed")??;
-    let (held, updates, mut skipped, remove_first) = ready;
+    let (held, updates, mut skipped, remove_first, unchanged_skip_only) = ready;
     let descriptor = serde_json::json!({"schema":"rustunes.run", "snapshot":snapshot_path,
         "journal":journal,"plan":plan,"dry_run":options.dry_run});
     private_write(
@@ -347,6 +404,20 @@ pub(crate) async fn run_with(
         engine.emit(Event::SyncBlocked(&SyncHolds { holds, hint }))?;
         let mut result = SyncResult::new(SyncOutcome::Blocked, &run, &plan, &journal, 0, 0);
         result.removed = removed;
+        return Ok(result);
+    }
+    if unchanged_skip_only {
+        let completion = serde_json::json!({"schema":"rustunes.sync-completion",
+            "managed_covers_verified":0,"existing_unmanaged_covers_unverified":0,
+            "journal":journal,"plan":plan,"skipped":skipped});
+        private_write(
+            &run.join("complete.json"),
+            &serde_json::to_vec_pretty(&completion)?,
+        )?;
+        crate::engine::state::retained_files::sync_directory(&run)?;
+        let result = SyncResult::new(SyncOutcome::Completed, &run, &plan, &journal, 0, 0);
+        let result = SyncResult { skipped, ..result };
+        engine.emit(Event::SyncFinished(&result))?;
         return Ok(result);
     }
     if !updates.is_empty() {
@@ -1067,6 +1138,21 @@ fn preserved_mpeg_keep(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_all_skip_plan_completes_without_a_second_phone_capture() {
+        let skipped = Decision::Skip {
+            code: "phone_audio_already_exists",
+            reason: "already present".into(),
+            message: "the exact audio is already on the phone".into(),
+        };
+        assert!(unchanged_skip_only([&skipped], false, false));
+        assert!(!unchanged_skip_only([&skipped], true, false));
+        assert!(!unchanged_skip_only([&skipped], false, true));
+
+        let kept = Decision::Keep;
+        assert!(!unchanged_skip_only([&skipped, &kept], false, false));
+    }
+
+    #[test]
     fn only_a_batch_undone_cleanly_plans_again() {
         let reason = "insert batch 7 added 96 of its 100 tracks";
         let cut = anyhow::Error::new(insert_batch::CutShort(reason.into(), 3))
@@ -1150,6 +1236,16 @@ mod tests {
         engine::planning::additive::{ExistingMatch, SourceDecision},
         engine::planning::source_collection,
     };
+
+    #[test]
+    fn only_absent_catalogue_ids_are_reconciled_from_a_fresh_capture() {
+        let catalogue = [7, 9].into_iter().collect();
+        assert_eq!(
+            absent_active_binding_ids([7, 8, 9, 10], &catalogue),
+            [8, 10].into_iter().collect()
+        );
+    }
+
     #[test]
     fn exact_mpeg_keep_bypasses_alac_cover_lookup_without_claiming_ownership() {
         let path = std::env::temp_dir().join(format!(

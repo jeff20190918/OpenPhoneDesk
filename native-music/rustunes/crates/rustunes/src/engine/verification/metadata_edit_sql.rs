@@ -1257,11 +1257,7 @@ fn model_session(
         }
     }
 
-    inherit_created_album_artwork_tokens(
-        &mut model.expected,
-        after,
-        &model.created,
-    )?;
+    inherit_created_album_artwork_tokens(&mut model.expected, after, &model.created)?;
     absorb_created_album_keep_local_status(&mut model.expected, after, &model.created)?;
 
     // A representative without a cover of its own may move to its group's

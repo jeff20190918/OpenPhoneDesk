@@ -225,11 +225,49 @@ fn load_with_access(
 
 /// Exact reconstruction is separate from permission to apply a described action.
 pub(crate) fn ensure_description_recomputed(plan: &additive::Plan, saved: &Value) -> Result<()> {
-    ensure!(
-        serde_json::to_value(plan)? == *saved,
-        "saved plan differs from current sources, snapshot, journal or planner; generate a new plan"
-    );
+    let current = serde_json::to_value(plan)?;
+    if current != *saved {
+        anyhow::bail!(
+            "saved plan differs from current sources, snapshot, journal or planner; first differing field: {}; generate a new plan",
+            first_difference(&current, saved, "$").unwrap_or_else(|| "$".to_owned())
+        );
+    }
     Ok(())
+}
+
+fn first_difference(current: &Value, saved: &Value, path: &str) -> Option<String> {
+    if current == saved {
+        return None;
+    }
+    match (current, saved) {
+        (Value::Object(current), Value::Object(saved)) => {
+            let keys: BTreeSet<_> = current.keys().chain(saved.keys()).collect();
+            keys.into_iter().find_map(|key| {
+                let child = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                match (current.get(key), saved.get(key)) {
+                    (Some(current), Some(saved)) => first_difference(current, saved, &child),
+                    _ => Some(child),
+                }
+            })
+        }
+        (Value::Array(current), Value::Array(saved)) => {
+            let shared = current.len().min(saved.len());
+            for index in 0..shared {
+                if let Some(difference) =
+                    first_difference(&current[index], &saved[index], &format!("{path}/{index}"))
+                {
+                    return Some(difference);
+                }
+            }
+            Some(format!("{path}/length"))
+        }
+        _ if path.ends_with("/code") => Some(format!(
+            "{path} (saved {}, current {})",
+            saved.as_str().unwrap_or("non-text"),
+            current.as_str().unwrap_or("non-text")
+        )),
+        _ => Some(path.to_owned()),
+    }
 }
 
 // The exact-description and independent execution gates run before any connector.

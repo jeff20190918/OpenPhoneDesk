@@ -38,13 +38,17 @@ pub(crate) fn ensure_new_source(
     index: &DeviceAudioIndex,
     bindings: &[Binding],
 ) -> std::result::Result<(), NewSourceRefusal> {
-    if bindings
-        .iter()
-        .any(|b| b.content.source.audio.sha256 == source.identity().audio.sha256)
-        || index
-            .tracks()
-            .values()
-            .any(|r| r.fingerprint.full_file_sha256 == source.identity().full_file_sha256)
+    if bindings.iter().any(|b| {
+        b.content.source.audio.sha256 == source.identity().audio.sha256
+            && index.matches_transferred_source(
+                b.content.track_pid,
+                &b.content.path,
+                &b.content.source,
+            )
+    }) || index
+        .tracks()
+        .values()
+        .any(|r| r.fingerprint.full_file_sha256 == source.identity().full_file_sha256)
     {
         return Err(NewSourceRefusal::AlreadyOnPhone);
     }

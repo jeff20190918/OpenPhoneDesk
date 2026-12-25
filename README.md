@@ -37,7 +37,7 @@ APP 可檢查最新版本並開啟 Releases 下載頁，不會自動下載或替
 需要 Python 3.13 與 Git。環境設定與建置方式請見[貢獻指南](CONTRIBUTING.md)。Windows 桌面版建置指令：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
+powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
 ```
 
 ### 隱私與授權
@@ -83,7 +83,7 @@ Music write support depends on the device and iOS library format. Operations sho
 Requires Python 3.13 and Git. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and build instructions. The Windows desktop package is built with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build-desktop.ps1
+powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
 ```
 
 ### Privacy and licenses

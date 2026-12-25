@@ -579,7 +579,7 @@ async def music_playlist_edit_apply(udid: str, body: dict[str, Any]):
         await devices.get(udid)
         if body.get("experimental") is not True:
             raise MusicError("清單內容與順序編輯僅能在明確啟用 iOS 27.3 Beta 實驗模式後執行")
-        backup_dir = Path.home() / ".iphone-manager" / "playlist-backups" / uuid.uuid4().hex
+        backup_dir = system.private_data_dir() / "playlist-backups" / uuid.uuid4().hex
         return music.start_playlist_edit(udid, str(body.get("token", "")), backup_dir)
     except MusicError as e:
         raise HTTPException(400, str(e)) from e
@@ -620,7 +620,7 @@ async def music_replace_apply(udid: str, body: dict[str, Any]):
         if body.get("experimental") is not True:
             raise MusicError("音檔替換僅能在明確啟用 iOS 27.3 Beta 實驗模式後執行")
         token = str(body.get("token", ""))
-        backups_dir = Path.home() / ".iphone-manager" / "music-backups" / uuid.uuid4().hex
+        backups_dir = system.private_data_dir() / "music-backups" / uuid.uuid4().hex
         job = music.start_replacement(udid, token, backups_dir)
         music.jobs[job["id"]]["_replacement_token"] = token
         return job

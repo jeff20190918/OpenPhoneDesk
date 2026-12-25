@@ -465,7 +465,7 @@ fn build_inner_with_control(
     let journal_evidence = journal.as_ref().map(|e| (e.journal, e.identity));
     let mut managed_context = None;
     let mut journal = JournalView::read(journal, identity, index)?;
-    let compatibility_blockers = if catalog.write_version_allowed() {
+    let mut compatibility_blockers = if catalog.write_version_allowed() {
         Vec::new()
     } else {
         vec![format!(
@@ -841,6 +841,18 @@ fn build_inner_with_control(
                                 "Encoded mismatch is not absence: track {plausible} has this source's title, its artist or album and its duration; it may be an earlier version of it. Titles establish no identity, so nothing is added"
                             ),
                         )
+                    } else if matches!(
+                        crate::engine::state::journal::mpeg_insert::ensure_new_source(
+                            &prepared,
+                            index,
+                            &journal.active_bindings,
+                        ),
+                        Err(crate::engine::state::journal::mpeg_insert::NewSourceRefusal::AlreadyOnPhone)
+                    ) {
+                        conflict(
+                            "phone_audio_already_exists",
+                            "The source's audio already exists on the phone; the existing track is kept".into(),
+                        )
                     } else if let Some(candidate) = candidates.get(&source.relative_path) {
                         match crate::engine::state::journal::mpeg_insert::ensure_new_source(
                             &prepared,
@@ -934,6 +946,12 @@ fn build_inner_with_control(
     }
     rows.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     skip::leave_out(&mut rows);
+    if !rows
+        .iter()
+        .any(|row| matches!(row.decision, Decision::Add { .. } | Decision::Update { .. }))
+    {
+        compatibility_blockers.clear();
+    }
     let (recent_play_resets, recent_skip_resets) = artwork_recent_reset_disclosure(&rows, catalog);
     if let (Some(Ok(context)), Some(_)) = (&managed_context, journal_evidence) {
         // The held managed ancestry still needs a final publication recheck.
@@ -1733,11 +1751,22 @@ impl JournalView {
             );
         }
         for binding in &result.active_bindings {
-            if !index.matches_transferred_source(
-                binding.content.track_pid,
-                &binding.content.path,
-                &binding.content.source,
-            ) {
+            // A complete fresh index is also authoritative evidence that a
+            // previously verified track no longer exists. Keep its journal
+            // history intact, but do not treat that absence as file drift.
+            // If the PID remains in the catalogue (including a row whose
+            // audio is currently missing), an identity mismatch still blocks.
+            let track_is_catalogued = index.tracks().contains_key(&binding.content.track_pid)
+                || index.other_audio().contains_key(&binding.content.track_pid)
+                || index.gone().contains(&binding.content.track_pid)
+                || index.unfilled().contains(&binding.content.track_pid);
+            if track_is_catalogued
+                && !index.matches_transferred_source(
+                    binding.content.track_pid,
+                    &binding.content.path,
+                    &binding.content.source,
+                )
+            {
                 result.blockers.push(format!(
                     "verified_binding_drift:{}",
                     pid(binding.content.track_pid)

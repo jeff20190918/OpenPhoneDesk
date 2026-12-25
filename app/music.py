@@ -12,11 +12,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import system
+
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "native-music" / "bin"
-UPLOADS = Path.home() / ".iphone-manager" / "music-uploads"
-PREVIEWS = Path.home() / ".iphone-manager" / "music-previews"
+UPLOADS = system.private_data_dir() / "music-uploads"
+PREVIEWS = system.private_data_dir() / "music-previews"
 SUBPROCESS_LINE_LIMIT = 16 * 1024 * 1024
 TRACK_ID = re.compile(r"^[0-9a-fA-F]{1,16}$")
 
@@ -371,7 +373,7 @@ class MusicManager:
                     legacy_state = DATA_DIR / "state"
                     state_root = str(
                         legacy_state if (legacy_state / "rustunes").exists()
-                        else Path.home() / ".iphone-manager" / "state"
+                        else system.private_data_dir() / "state"
                     )
                     environment["XDG_STATE_HOME"] = state_root
                 private_state = Path(state_root) / "rustunes"

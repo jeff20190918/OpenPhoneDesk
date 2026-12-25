@@ -33,6 +33,11 @@ def application_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def private_data_dir() -> Path:
+    """Persistent private data that travels with the portable app folder."""
+    return application_dir() / "UserData" / ".iphone-manager"
+
+
 def firmware_temp_dir() -> Path:
     return application_dir() / "Temp" / "firmware"
 
