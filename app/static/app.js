@@ -461,9 +461,17 @@ async function saveMusicPlaylistEdit() {
 }
 
 function renderMusicSelection() {
-  const ids = [...state.musicSelected].filter((id) => musicTrack(id));
+  const tracks = state.music?.tracks || [];
+  const available = new Set(tracks.map((track) => track.id));
+  const ids = [...state.musicSelected].filter((id) => available.has(id));
   state.musicSelected = new Set(ids);
   const selectedIds = new Set(ids.map(String));
+  const selectAll = $("#mu-select-all");
+  selectAll.disabled = !tracks.length;
+  selectAll.checked = !!tracks.length && ids.length === tracks.length;
+  selectAll.indeterminate = ids.length > 0 && ids.length < tracks.length;
+  selectAll.title = t(selectAll.checked ? "Clear selection" : "Select all");
+  selectAll.setAttribute("aria-label", selectAll.title);
   for (const row of $$("#mu-table tbody tr")) {
     const selected = selectedIds.has(row.dataset.trackId);
     row.classList.toggle("selected", selected);
@@ -478,6 +486,12 @@ function renderMusicSelection() {
   $("#mu-replace").disabled = ids.length !== 1 || busy;
   $("#mu-add").disabled = busy;
 }
+
+$("#mu-select-all").onchange = (event) => {
+  state.musicSelected = new Set(event.target.checked ? (state.music?.tracks || []).map((track) => track.id) : []);
+  state.musicLastClicked = null;
+  renderMusicSelection();
+};
 
 async function openMusic(force = false) {
   if (!state.udid || state.view !== "music") return;

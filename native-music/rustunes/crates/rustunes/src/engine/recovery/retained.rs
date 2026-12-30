@@ -27,7 +27,7 @@ use music_protocol::media::metadata;
 use music_protocol::protocol::ancillary::EligibleSnapshot;
 use music_protocol::protocol::signing;
 use music_protocol::protocol::templates;
-use music_protocol::protocol::transfer::{MAX_AUDIO, MAX_BOUNDED_OPS, Transfer, hex};
+use music_protocol::protocol::transfer::{MAX_AUDIO_UPLOAD, MAX_BOUNDED_OPS, Transfer, hex};
 use plist::{Dictionary, Value};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -320,8 +320,9 @@ where
         control.check()?;
         let state=HeldState::new(current,current.receipt_sha256,ArtworkDb::NotHeld)?;
         let audio_bytes=attempt.prepared.content.source.file_bytes;
-        ensure!(audio_bytes>0&&audio_bytes<=MAX_AUDIO,"prepared audio exceeds bounded recovery readback");
-        let operations=state.guard_requests().checked_mul(4).and_then(|n|n.checked_add(audio_bytes.div_ceil(65536)*2+256)).context("recovery read budget overflow")?;
+        ensure!(audio_bytes>0&&audio_bytes<=MAX_AUDIO_UPLOAD,"prepared audio exceeds bounded recovery readback");
+        let chunk = music_protocol::protocol::afc::copy::CHUNK as u64;
+        let operations=state.guard_requests().checked_mul(4).and_then(|n|n.checked_add(audio_bytes.div_ceil(chunk)*2+256)).context("recovery read budget overflow")?;
         ensure!(operations<=MAX_BOUNDED_OPS as u64,"recovery read budget exceeds one connection allowance");
         let provider=timeout_at(control.deadline.min(Instant::now()+Duration::from_secs(15)),connect()).await.context("recovery discovery deadline")??;
         ensure!(provider.udid==current.device,"recovery device differs from verified identity");
@@ -332,8 +333,8 @@ where
         #[cfg(unix)]
         let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&spool)?;
         #[cfg(windows)]
-        let mut file=crate::engine::state::retained_files::create_private_file(&spool, MAX_AUDIO)?;
-        let audio_hash=afc.read_exact(&attempt.prepared.content.path,audio_bytes,MAX_AUDIO,&mut file).await?;file.sync_all()?;
+        let mut file=crate::engine::state::retained_files::create_private_file(&spool, MAX_AUDIO_UPLOAD)?;
+        let audio_hash=afc.read_exact(&attempt.prepared.content.path,audio_bytes,MAX_AUDIO_UPLOAD,&mut file).await?;file.sync_all()?;
         ensure!(audio_hash==attempt.prepared.content.source.full_file_sha256,"permanent audio differs from prepared full container");
         ensure!(fingerprint::read(&spool)?==attempt.prepared.content.source,"permanent encoded audio fingerprint differs from prepared content");
         let held=BoundSource::open(&spool,&attempt.prepared.content.source.require_alac()?)?;
@@ -401,7 +402,7 @@ where
         // Recheck audio/state after any image decode/read so all completion
         // inputs remain tied to the same exact SQL/prefs/CDB snapshot.
         state.guard(&mut afc).await?;
-        ensure!(afc.read_hash(&attempt.prepared.content.path,audio_bytes,MAX_AUDIO).await?==audio_hash,"permanent audio changed during recovery");
+        ensure!(afc.read_hash(&attempt.prepared.content.path,audio_bytes,MAX_AUDIO_UPLOAD).await?==audio_hash,"permanent audio changed during recovery");
         state.guard(&mut afc).await?;
         if let Some(attributes) = ordinary_attributes {
             ensure!(afc.stat(&attempt.prepared.content.path).await? == Some(attributes), "ordinary target attributes changed during recovery");

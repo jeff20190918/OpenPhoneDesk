@@ -154,7 +154,7 @@ pub(crate) async fn run(request: Request<'_>, engine: &crate::engine::Engine) ->
     } = Captured::take(
         run.join("snapshot"),
         absent,
-        &engine.control(request.seconds),
+        &engine.capture_control(request.seconds),
     )
     .await?;
     let journal = layout::journal_path(

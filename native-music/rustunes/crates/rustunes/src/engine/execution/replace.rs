@@ -211,7 +211,7 @@ pub(crate) async fn run(
     let captured = Captured::take(
         run.join("snapshot"),
         Absent::NONE,
-        &engine.control(r.seconds),
+        &engine.capture_control(r.seconds),
     )
     .await?;
     let resolved = RunJournal::resolve(

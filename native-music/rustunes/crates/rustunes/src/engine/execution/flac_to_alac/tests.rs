@@ -3,6 +3,15 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[test]
+fn converted_audio_uses_the_batch_transfer_bound() {
+    use music_protocol::protocol::transfer::MAX_AUDIO_UPLOAD;
+    assert!(check_transfer_size(134_344_334).is_ok());
+    assert!(check_transfer_size(MAX_AUDIO_UPLOAD).is_ok());
+    assert!(check_transfer_size(MAX_AUDIO_UPLOAD + 1).is_err());
+    assert!(check_transfer_size(0).is_err());
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Temp(PathBuf);

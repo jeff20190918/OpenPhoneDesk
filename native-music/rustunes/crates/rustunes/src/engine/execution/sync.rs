@@ -241,7 +241,7 @@ pub(crate) async fn run_with(
             Captured::take(
                 run.join("snapshot"),
                 absent,
-                &engine.control(options.seconds),
+                &engine.capture_control(options.seconds),
             )
             .await?
         }

@@ -211,7 +211,8 @@ fn schedule_bounds_every_connection_and_counts_state_bytes_toward_total() {
         )
         .is_err()
     );
-    assert!(schedule(&[(0, MAX_AUDIO + 1)], 10, 10 * CHUNK).is_err());
+    assert!(schedule(&[(0, MAX_AUDIO_UPLOAD)], 10, 10 * CHUNK).is_ok());
+    assert!(schedule(&[(0, MAX_AUDIO_UPLOAD + 1)], 10, 10 * CHUNK).is_err());
     assert!(schedule(&[(0, 1)], u64::MAX, 0).is_err());
     assert!(schedule(&[(0, 1)], 0, u64::MAX).is_err());
     assert!(schedule(&[(0, MAX_AUDIO)], 4000, 4000 * CHUNK).is_err());

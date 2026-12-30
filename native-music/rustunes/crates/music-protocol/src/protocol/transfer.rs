@@ -1246,7 +1246,7 @@ impl Transfer {
         raw_reply: bool,
     ) -> Result<ObservedRead> {
         ensure!(
-            expected <= cap && cap <= MAX_CATALOG,
+            expected <= cap && cap <= MAX_AUDIO_UPLOAD,
             "invalid read size/cap"
         );
         if self.readonly_summary {
@@ -2208,7 +2208,7 @@ mod tests {
                 .write_audio_new(
                     "Airlock/Media/123.m4a",
                     &mut std::io::empty(),
-                    MAX_AUDIO + 1
+                    MAX_AUDIO_UPLOAD + 1
                 )
                 .await
                 .is_err()

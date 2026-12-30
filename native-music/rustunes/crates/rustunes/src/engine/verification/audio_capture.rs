@@ -34,6 +34,17 @@ use music_protocol::catalogue::sqlite::Catalog;
 
 const PREFS: [&str; 2] = ["iTunesPrefs", "iTunesPrefs.plist"];
 const PREFS_CAP: u64 = 1024 * 1024;
+const MAX_CATALOGUE_CAPTURE_SECONDS: u64 = 86_400;
+
+/// Allow for per-track AFC round trips as well as the encoded audio bytes.
+/// Individual AFC requests retain their separate 30-second timeout.
+fn catalogue_capture_budget(tracks: usize, bytes: u64) -> Duration {
+    let seconds = 1800u64
+        .saturating_add((tracks as u64).saturating_mul(2))
+        .saturating_add(bytes.div_ceil(128 * 1024))
+        .min(MAX_CATALOGUE_CAPTURE_SECONDS);
+    Duration::from_secs(seconds)
+}
 
 /// Unbound capture for the read-only `snapshot` command: the whole catalogue
 /// and its audio, with no expected identity or track count.
@@ -88,8 +99,9 @@ where
 {
     control.check()?;
     ensure!(
-        control.deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(1800),
-        "capture caller deadline exceeds 1800 seconds"
+        control.deadline.saturating_duration_since(Instant::now())
+            <= Duration::from_secs(MAX_CATALOGUE_CAPTURE_SECONDS),
+        "capture caller deadline exceeds 86400 seconds"
     );
     capture_scoped_allowing_until(
         trace,
@@ -391,6 +403,11 @@ async fn capture_inner(
         );
     }
     let required = audio_index::required_bytes_allowing(&catalog, &absent.rows(&catalog))?;
+    // Tighten the outer ceiling using the fresh catalogue. Never extend a
+    // caller's deadline, including on a retry.
+    let deadline = deadline.min(
+        Instant::now() + catalogue_capture_budget(catalog.tracks().len(), required),
+    );
     crate::engine::observe(crate::engine::Event::Observation(
         crate::engine::Observation::FreshCatalogue {
             tracks: catalog.tracks().len(),
@@ -733,6 +750,15 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalogue_budget_scales_and_remains_bounded() {
+        assert_eq!(catalogue_capture_budget(0, 0), Duration::from_secs(1800));
+        assert!(catalogue_capture_budget(778, 1 << 30) > Duration::from_secs(1800));
+        assert_eq!(
+            catalogue_capture_budget(usize::MAX, u64::MAX),
+            Duration::from_secs(MAX_CATALOGUE_CAPTURE_SECONDS)
+        );
+    }
     #[tokio::test]
     async fn local_output_and_budget_guards_precede_discovery() {
         assert!(

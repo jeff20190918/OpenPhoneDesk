@@ -287,13 +287,13 @@ fn mpeg_tag_spans_and_native_transfer_size_ceiling_are_explicit() {
     assert_eq!(json["encoded_identity_verified"], false);
     // Scheduling uses the same fixed cap as upload/readback, never a new lower cap.
     assert!(schedule(&[(0, MAX_AUDIO)], 1, CHUNK).is_ok());
-    assert!(schedule(&[(0, MAX_AUDIO + 1)], 1, CHUNK).is_err());
+    assert!(schedule(&[(0, MAX_AUDIO_UPLOAD + 1)], 1, CHUNK).is_err());
     let c = mpeg_current(MAX_AUDIO + 1);
     let mut oversized = content;
     oversized.source.file_bytes = MAX_AUDIO + 1;
     assert_eq!(
         catalog_finding(&oversized, Some(&c.catalog.tracks()[0]), 1),
-        Some("audio_exceeds_64mib_read_bound")
+        Some("audio_exceeds_read_bound")
     );
     let mut ctrl = control();
     ctrl.deadline = Instant::now();

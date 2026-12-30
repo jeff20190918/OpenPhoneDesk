@@ -504,12 +504,12 @@ async fn remove(
                 taken: Taken::ByThisRun,
             }
         } else {
-            Captured::take(run.join("snapshot"), first, &engine.control(o.seconds)).await?
+            Captured::take(run.join("snapshot"), first, &engine.capture_control(o.seconds)).await?
         }
     } else {
         match &o.snapshot {
             Some(path) => Captured::saved(path, first)?,
-            None => Captured::take(run.join("snapshot"), first, &engine.control(o.seconds)).await?,
+            None => Captured::take(run.join("snapshot"), first, &engine.capture_control(o.seconds)).await?,
         }
     };
     let fresh = captured.taken == Taken::ByThisRun;

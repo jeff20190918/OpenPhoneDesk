@@ -19,7 +19,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use music_protocol::catalogue::sqlite::{Catalog, Track};
 use music_protocol::protocol::transfer::{
-    Attributes, MAX_AUDIO, MAX_BOUNDED_OPS, Transfer, hex, regular_size, same_stat,
+    Attributes, MAX_AUDIO, MAX_AUDIO_UPLOAD, MAX_BOUNDED_OPS, Transfer, hex, regular_size, same_stat,
 };
 use serde::Serialize;
 use std::{
@@ -665,8 +665,11 @@ fn catalog_finding(
     if track.metadata.file_size != content.source.file_bytes {
         return Some("catalog_audio_size_differs");
     }
-    if content.source.file_bytes == 0 || content.source.file_bytes > MAX_AUDIO {
-        return Some("audio_exceeds_64mib_read_bound");
+    // MPEG frame inspection retains the file in memory; other audio is hashed
+    // as a stream and can use the batch upload bound.
+    let limit = if content.source.audio.mpeg().is_some() { MAX_AUDIO } else { MAX_AUDIO_UPLOAD };
+    if content.source.file_bytes == 0 || content.source.file_bytes > limit {
+        return Some("audio_exceeds_read_bound");
     }
     None
 }
@@ -783,7 +786,7 @@ fn schedule(
     let mut audio_bytes = 0u64;
     for &(index, size) in files {
         ensure!(
-            size > 0 && size <= MAX_AUDIO,
+            size > 0 && size <= MAX_AUDIO_UPLOAD,
             "scheduled audio exceeds per-file bound"
         );
         let cost = size.div_ceil(REQUEST) + 6;
@@ -846,7 +849,7 @@ impl ReadBatch for Transfer {
         self.stat_all(paths).await
     }
     async fn audio_hash(&mut self, path: &str, size: u64) -> Result<[u8; 32]> {
-        self.read_hash(path, size, MAX_AUDIO).await
+        self.read_hash(path, size, MAX_AUDIO_UPLOAD).await
     }
     async fn mpeg_bytes(&mut self, path: &str, size: u64) -> Result<Vec<u8>> {
         // Same cap as the native sender and existing managed readback. Only one

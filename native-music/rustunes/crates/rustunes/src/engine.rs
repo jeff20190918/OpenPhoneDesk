@@ -302,6 +302,15 @@ impl Engine {
             cancelled: Arc::clone(&self.config.cancelled),
         }
     }
+
+    /// The default read-only catalogue pass may take hours on a large phone.
+    /// Explicit shorter limits and any enclosing deadline still take precedence.
+    pub(crate) fn capture_control(
+        &self,
+        seconds: u64,
+    ) -> crate::engine::execution::native_insert::Control {
+        self.control(if seconds == 1800 { 86_400 } else { seconds })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

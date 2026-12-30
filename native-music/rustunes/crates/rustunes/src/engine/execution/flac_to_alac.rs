@@ -715,6 +715,15 @@ fn write_tags(output: &Path, prepared: &PreparedSource, cover: Option<&Cover>) -
 /// What a checked conversion sends: the ALAC's fingerprint, tags and cover.
 type Checked = (SourceFingerprint, Metadata, Option<Cover>);
 
+fn check_transfer_size(size: u64) -> Result<()> {
+    ensure!(
+        size > 0 && size <= music_protocol::protocol::transfer::MAX_AUDIO_UPLOAD,
+        "its ALAC is {size} bytes, over the {} MiB transfer limit",
+        music_protocol::protocol::transfer::MAX_AUDIO_UPLOAD / (1024 * 1024)
+    );
+    Ok(())
+}
+
 /// Read the converted file as an ALAC source and hold it to the FLAC: the
 /// transfer cap, the ALAC profile, the projected tags, the cover (the copied
 /// picture, or `written`) and the PCM.
@@ -726,11 +735,7 @@ fn check(
     abandoned: &dyn Fn() -> bool,
 ) -> Result<Checked> {
     let size = fs::symlink_metadata(output)?.len();
-    ensure!(
-        size <= music_protocol::protocol::transfer::MAX_AUDIO,
-        "its ALAC is {size} bytes, over the {} MiB transfer limit",
-        music_protocol::protocol::transfer::MAX_AUDIO / (1024 * 1024)
-    );
+    check_transfer_size(size)?;
     let fingerprint = music_protocol::media::fingerprint::read(output)
         .context("FFmpeg's ALAC cannot be read as an ALAC source")?;
     let metadata = music_protocol::media::metadata::read(output)?;

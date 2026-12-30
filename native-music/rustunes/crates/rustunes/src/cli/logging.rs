@@ -225,7 +225,7 @@ pub(super) fn path() -> Option<&'static Path> {
     PATH.get().map(PathBuf::as_path)
 }
 
-/// Keep this failed run's log in `logs/failed` too, linked under the same
+/// Keep this failed run's log in `logs/failed` too, copied under the same
 /// name once the oldest there beyond [`KEPT`] are removed. Best effort, and
 /// once; the log in `logs` stays where the `start` record names it.
 fn keep() -> Option<&'static Path> {
@@ -236,7 +236,10 @@ fn keep() -> Option<&'static Path> {
             layout::private_directory(&failed).ok()?;
             prune(&failed);
             let kept = failed.join(path.file_name()?);
-            fs::hard_link(path, &kept).ok()?;
+            let mut source = fs::File::open(path).ok()?;
+            let mut destination = private_file(&kept).ok()?;
+            io::copy(&mut source, &mut destination).ok()?;
+            destination.sync_all().ok()?;
             Some(kept)
         })
         .as_deref()

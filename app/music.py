@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import system
+from .windows_private import ensure_music_permissions
 
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -292,6 +293,7 @@ class MusicManager:
     async def save_uploads(self, uploads: list[Any]) -> Path:
         if not uploads:
             raise MusicError("請先選取音樂檔")
+        await asyncio.to_thread(ensure_music_permissions, UPLOADS, tree=True)
         UPLOADS.mkdir(parents=True, exist_ok=True)
         folder = UPLOADS / uuid.uuid4().hex
         folder.mkdir()
@@ -376,6 +378,15 @@ class MusicManager:
                         else system.private_data_dir() / "state"
                     )
                     environment["XDG_STATE_HOME"] = state_root
+                state_path = Path(state_root)
+                managed_states = (DATA_DIR / "state", system.private_data_dir() / "state")
+                if state_path in managed_states:
+                    await asyncio.to_thread(ensure_music_permissions, state_path)
+                    rustunes_state = state_path / "rustunes"
+                    if rustunes_state.exists():
+                        await asyncio.to_thread(ensure_music_permissions, rustunes_state, tree=True)
+                if UPLOADS.exists():
+                    await asyncio.to_thread(ensure_music_permissions, UPLOADS, tree=True)
                 private_state = Path(state_root) / "rustunes"
                 environment["TEMP"] = str(private_state)
                 environment["TMP"] = str(private_state)
